@@ -7,8 +7,14 @@ defmodule Peridiod.Cloud.Socket do
   alias PeridiodPersistence.KV
 
   @rejoin_after Application.compile_env(:peridiod, :rejoin_after, 5_000)
-  @watchdog_interval Application.compile_env(:peridiod, :socket_watchdog_interval, 60_000)
-  @watchdog_max_misses Application.compile_env(:peridiod, :socket_watchdog_max_misses, 10)
+  @watchdog_interval (case Application.compile_env(:peridiod, :socket_watchdog_interval, 60_000) do
+                        interval when is_integer(interval) and interval >= 1_000 -> interval
+                        _ -> 60_000
+                      end)
+  @watchdog_max_misses (case Application.compile_env(:peridiod, :socket_watchdog_max_misses, 10) do
+                          misses when is_integer(misses) and misses >= 1 -> misses
+                          _ -> 10
+                        end)
   @device_api_version "1.0.0"
   @console_version "1.0.0"
 
@@ -422,7 +428,7 @@ defmodule Peridiod.Cloud.Socket do
   def handle_info(:watchdog, socket) do
     Process.send_after(self(), :watchdog, @watchdog_interval)
 
-    if joined?(socket, @device_topic) do
+    if connected?(socket) and joined?(socket, @device_topic) do
       {:noreply, assign(socket, watchdog_misses: 0)}
     else
       misses = socket.assigns.watchdog_misses + 1
@@ -539,11 +545,14 @@ defmodule Peridiod.Cloud.Socket do
     disconnect(socket)
   end
 
-  # A failed reconnect schedules no retry, so the process stops and its supervisor
-  # starts a new one.
+  # A reconnect that cannot be scheduled leaves nothing to retry, so the process stops and
+  # its supervisor starts a new one.
   defp reconnect_or_stop(socket) do
     case reconnect(socket) do
       {:ok, socket} ->
+        {:noreply, socket}
+
+      {:error, :connected} ->
         {:noreply, socket}
 
       {:error, reason} ->
