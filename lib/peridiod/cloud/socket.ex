@@ -7,6 +7,8 @@ defmodule Peridiod.Cloud.Socket do
   alias PeridiodPersistence.KV
 
   @rejoin_after Application.compile_env(:peridiod, :rejoin_after, 5_000)
+  @watchdog_interval Application.compile_env(:peridiod, :socket_watchdog_interval, 60_000)
+  @watchdog_max_misses Application.compile_env(:peridiod, :socket_watchdog_max_misses, 10)
   @device_api_version "1.0.0"
   @console_version "1.0.0"
 
@@ -107,9 +109,11 @@ defmodule Peridiod.Cloud.Socket do
       |> assign(remote_console_timer: nil)
       |> assign(rejoin_for_update: false)
       |> assign(mode: :host)
+      |> assign(watchdog_misses: 0)
       |> connect!(opts(config.device_api_host, config.device_api_port, config.socket))
 
     Process.flag(:trap_exit, true)
+    Process.send_after(self(), :watchdog, @watchdog_interval)
 
     {:ok, socket}
   end
@@ -410,6 +414,31 @@ defmodule Peridiod.Cloud.Socket do
     {:noreply, socket}
   end
 
+  # Slipstream reports a lost connection only when its connection process sends an
+  # event. A connection attempt that never gets an upgrade response, or a connection
+  # process that dies silently, produces none, so nothing would reconnect. Restarting
+  # this process (permanent child) ends any stale connection process and starts a
+  # fresh connection.
+  def handle_info(:watchdog, socket) do
+    Process.send_after(self(), :watchdog, @watchdog_interval)
+
+    if joined?(socket, @device_topic) do
+      {:noreply, assign(socket, watchdog_misses: 0)}
+    else
+      misses = socket.assigns.watchdog_misses + 1
+
+      if misses >= @watchdog_max_misses do
+        Logger.warning(
+          "[Cloud Socket] Device channel not joined for #{misses} checks, restarting socket"
+        )
+
+        {:stop, {:shutdown, :watchdog}, socket}
+      else
+        {:noreply, assign(socket, watchdog_misses: misses)}
+      end
+    end
+  end
+
   def handle_info(:tunnel_synchronize, socket) do
     Logger.info("[Cloud Socket] Tunnels synchronizing")
     device_client = api_client(socket)
@@ -468,7 +497,7 @@ defmodule Peridiod.Cloud.Socket do
     case Cloud.get_device_api_ip_cache() do
       [] ->
         Logger.info("[Cloud Socket] DNS cache empty, attempting reconnect with hostname")
-        reconnect(socket)
+        reconnect_or_stop(socket)
 
       addresses ->
         address = Enum.random(addresses)
@@ -482,10 +511,7 @@ defmodule Peridiod.Cloud.Socket do
           |> assign(:mode, :ip)
           |> assign(:device_api_ip, address)
 
-        case reconnect(updated_socket) do
-          {:ok, socket} -> {:noreply, socket}
-          {:error, _reason} -> {:noreply, updated_socket}
-        end
+        reconnect_or_stop(updated_socket)
     end
   end
 
@@ -500,13 +526,10 @@ defmodule Peridiod.Cloud.Socket do
 
         updated_socket = assign(socket, :mode, :host)
 
-        case reconnect(updated_socket) do
-          {:ok, socket} -> {:noreply, socket}
-          {:error, _reason} -> {:noreply, updated_socket}
-        end
+        reconnect_or_stop(updated_socket)
 
       :host ->
-        reconnect(socket)
+        reconnect_or_stop(socket)
     end
   end
 
@@ -514,6 +537,19 @@ defmodule Peridiod.Cloud.Socket do
   def terminate(_reason, socket) do
     _ = Cloud.Connection.disconnected()
     disconnect(socket)
+  end
+
+  # A failed reconnect schedules no retry, so the process stops and its supervisor
+  # starts a new one.
+  defp reconnect_or_stop(socket) do
+    case reconnect(socket) do
+      {:ok, socket} ->
+        {:noreply, socket}
+
+      {:error, reason} ->
+        Logger.warning("[Cloud Socket] Reconnect failed: #{inspect(reason)}, restarting socket")
+        {:stop, {:shutdown, {:reconnect_failed, reason}}, socket}
+    end
   end
 
   # Reporting the firmware being downloaded tells the cloud not to count the join as
