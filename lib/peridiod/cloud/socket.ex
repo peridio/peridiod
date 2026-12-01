@@ -7,14 +7,32 @@ defmodule Peridiod.Cloud.Socket do
   alias PeridiodPersistence.KV
 
   @rejoin_after Application.compile_env(:peridiod, :rejoin_after, 5_000)
-  @watchdog_interval (case Application.compile_env(:peridiod, :socket_watchdog_interval, 60_000) do
-                        interval when is_integer(interval) and interval >= 1_000 -> interval
-                        _ -> 60_000
-                      end)
-  @watchdog_max_misses (case Application.compile_env(:peridiod, :socket_watchdog_max_misses, 10) do
-                          misses when is_integer(misses) and misses >= 1 -> misses
-                          _ -> 10
-                        end)
+  # The product of interval and miss count is the time a socket gets to connect and join
+  # before the watchdog restarts it, so it must outlast the reconnect backoff cap and the
+  # connect timeout.
+  @watchdog_settings (
+                       interval =
+                         Application.compile_env(:peridiod, :socket_watchdog_interval, 60_000)
+
+                       max_misses =
+                         Application.compile_env(:peridiod, :socket_watchdog_max_misses, 10)
+
+                       if is_integer(interval) and is_integer(max_misses) and interval >= 1_000 and
+                            max_misses >= 1 and interval * max_misses >= 120_000 do
+                         {interval, max_misses}
+                       else
+                         IO.warn(
+                           "invalid :socket_watchdog_interval (#{inspect(interval)}) or " <>
+                             ":socket_watchdog_max_misses (#{inspect(max_misses)}); " <>
+                             "both must be integers, the interval at least 1000 ms and their product at " <>
+                             "least 120000 ms. Using 60000 ms and 10 misses."
+                         )
+
+                         {60_000, 10}
+                       end
+                     )
+  @watchdog_interval elem(@watchdog_settings, 0)
+  @watchdog_max_misses elem(@watchdog_settings, 1)
   @device_api_version "1.0.0"
   @console_version "1.0.0"
 
