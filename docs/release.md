@@ -48,7 +48,7 @@ When the workflow is done, the release has 4 deb files and 2 rpm files. Check wi
 
 If a job fails because of a transient problem, such as a network error, re-run that job. A re-run uses the source tree at the tagged commit. If the fix changes any file in that tree (the workflows, `release/`, `mix.lock` or code) and was merged after the tag, a re-run does not use it. Make a new patch version and tag instead. `create_release` skips a release that exists, and the uploads replace files that are already there. Do not delete or move a tag after its packages are published.
 
-Do not re-run `create_container_manifest` for an older stable tag after a newer stable release exists. The job moves `peridio/peridiod:latest` back to the version of that tag.
+Do not re-run any job that makes `create_container_manifest` run again for an older stable tag after a newer stable release exists. That includes re-running the whole workflow, and re-running `create_release` or `create_container_images`, because their dependent jobs run again. The manifest job moves `peridio/peridiod:latest` back to the version of that tag. Re-running only `create_debs` or `create_rpms` does not move `latest`.
 
 ## 5. meta-peridio
 
