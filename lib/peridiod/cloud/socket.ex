@@ -135,6 +135,7 @@ defmodule Peridiod.Cloud.Socket do
       |> assign(mode: :host)
       |> assign(watchdog_misses: 0)
       |> connect!(opts(config.device_api_host, config.device_api_port, config.socket))
+      |> then(&assign(&1, hostname_config: &1.channel_config))
 
     Process.flag(:trap_exit, true)
     # Randomizing the first tick keeps devices that started together from restarting in
@@ -523,7 +524,7 @@ defmodule Peridiod.Cloud.Socket do
     case Cloud.get_device_api_ip_cache() do
       [] ->
         Logger.info("[Cloud Socket] DNS cache empty, attempting reconnect with hostname")
-        reconnect_or_stop(socket)
+        reconnect_or_stop(use_hostname(socket))
 
       addresses ->
         address = Enum.random(addresses)
@@ -536,6 +537,7 @@ defmodule Peridiod.Cloud.Socket do
           socket
           |> assign(:mode, :ip)
           |> assign(:device_api_ip, address)
+          |> use_ip(address)
 
         reconnect_or_stop(updated_socket)
     end
@@ -550,9 +552,7 @@ defmodule Peridiod.Cloud.Socket do
           "[Cloud Socket] Switching back to device api host #{socket.assigns.device_api_host}"
         )
 
-        updated_socket = assign(socket, :mode, :host)
-
-        reconnect_or_stop(updated_socket)
+        reconnect_or_stop(use_hostname(socket))
 
       :host ->
         reconnect_or_stop(socket)
@@ -563,6 +563,20 @@ defmodule Peridiod.Cloud.Socket do
   def terminate(_reason, socket) do
     _ = Cloud.Connection.disconnected()
     disconnect(socket)
+  end
+
+  # The connection config is fixed when the socket connects, and `reconnect/1` reuses it,
+  # so the target host is switched by replacing the config. TLS keeps verifying the
+  # hostname because the server name indication is part of the config's TLS options.
+  defp use_ip(socket, address) do
+    config = socket.assigns.hostname_config
+    %{socket | channel_config: %{config | uri: %{config.uri | host: address}}}
+  end
+
+  defp use_hostname(socket) do
+    socket
+    |> assign(:mode, :host)
+    |> then(&%{&1 | channel_config: &1.assigns.hostname_config})
   end
 
   # A reconnect that cannot be scheduled leaves nothing to retry, so the process stops and
