@@ -1,5 +1,16 @@
 # peridiod releases
 
+## 3.5.2
+
+* Upgrade notes
+  * peridiod restarts its cloud socket process (`Peridiod.Cloud.Socket`) when the device channel has not been joined for about 10 minutes. A device with no network restarts the socket process every 10 minutes, which is harmless. On a restart, peridiod marks the cloud connection as disconnected, so a heart callback that uses `Peridiod.Cloud.Connection.check/0` with the default `connection_timeout` of 900 seconds can act on a WebSocket outage about 25 minutes after it starts. peridiod itself does not set a heart callback.
+  * The watchdog settings are build-time options: `:socket_watchdog_interval` (default 60000 ms) and `:socket_watchdog_max_misses` (default 10). The interval must be at least 1000 ms, and the product of the two must be at least 120000 ms. Other values print a compile warning and use the defaults.
+
+* Bug fixes
+  * [Cloud] Restart the cloud socket when its connection stalls without an event. A connection attempt that gets no upgrade response, or a connection process that dies, left the device with no WebSocket until peridiod restarted, while HTTP polling continued and the device showed as offline. The first watchdog check is randomized, so devices that start together do not restart their sockets at the same time.
+  * [Cloud] Stop the socket process when scheduling a reconnect fails, so its supervisor starts a new one, instead of leaving no retry scheduled.
+  * [Cloud] After a DNS failure, reconnect the WebSocket through the cached device API IP address. Before, only HTTP requests used the cached address, and the WebSocket dialed the hostname again on every attempt. TLS still verifies the server certificate against the device API hostname. After the connection through the IP closes, peridiod tries the hostname again.
+
 ## 3.5.1
 
 peridiod has no code changes in this release. For the upgrade notes, see 3.5.0.
