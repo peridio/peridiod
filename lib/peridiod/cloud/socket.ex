@@ -137,7 +137,9 @@ defmodule Peridiod.Cloud.Socket do
       |> connect!(opts(config.device_api_host, config.device_api_port, config.socket))
 
     Process.flag(:trap_exit, true)
-    Process.send_after(self(), :watchdog, @watchdog_interval)
+    # Randomizing the first tick keeps devices that started together from restarting in
+    # lockstep during an outage.
+    Process.send_after(self(), :watchdog, @watchdog_interval + :rand.uniform(@watchdog_interval))
 
     {:ok, socket}
   end
