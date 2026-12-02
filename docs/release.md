@@ -9,8 +9,8 @@ The examples use `3.5.0` and the previous version `3.4.1`. Use your versions.
 
 ## 1. Before you start
 
-1. Create a Linear issue for the release (for example `Release peridiod 3.5.0`), and link the issues of the changes it contains. Its identifier (for example `ENG-2979`) starts the title of each PR in this release.
-2. Make sure that the latest commit on `main` passes CI, including the `Push on main` run. `mix hex.audit` fails when a new advisory is published for a dependency, even if no code changed. Fix advisories in a separate PR before the release PR, for example `ENG-2979: Update cowboy, cowlib, plug and ranch for new hex.audit advisories`.
+1. Create a Linear issue for the release (for example `Release peridiod 3.5.0`), and link the issues of the changes it contains. Its identifier (for example `ENG-2979`) starts the title of the release PR. PRs for the changes use the identifier of their own issue.
+2. Make sure that the `Build and test` check on the latest commit of `main` passes (see the commit's checks on GitHub). `mix hex.audit` fails when a new advisory is published for a dependency, even if no code changed. Fix advisories in a separate PR before the release PR, for example `ENG-2979: Update cowboy, cowlib, plug and ranch for new hex.audit advisories`.
 3. List the changes since the last tag with `git log <last tag>..main`. Each one needs an entry in `CHANGELOG.md`. PRs do not have to add their own entry, so you write the missing ones in the release PR.
 4. Choose the version. Use a minor version (`3.5.0`) if the release has new features, and a patch version (`3.4.2`) if it has only fixes.
 
@@ -46,7 +46,7 @@ The tag starts `.github/workflows/build_push_release.yml`:
 
 When the workflow is done, the release has 4 deb files and 2 rpm files. Check with `gh release view 3.5.0`, and check that `peridio/peridiod:latest` points to the new version.
 
-If a job fails, re-run that job. `create_release` skips a release that exists, and the uploads replace files that are already there. Do not delete or move a tag after its packages are published.
+If a job fails, re-run that job. A re-run uses the workflow files at the tagged commit. If the fix is in `.github/workflows/` or `release/` and merged after the tag, a re-run does not use it. Make a new patch version and tag instead. `create_release` skips a release that exists, and the uploads replace files that are already there. Do not delete or move a tag after its packages are published.
 
 ## 5. meta-peridio
 
@@ -74,4 +74,4 @@ Get the SHA with `git rev-parse 3.5.0^{commit}` in peridiod. Commit with the mes
 ## 6. After the release
 
 1. Move the release issue and the issues of its changes to `Done`.
-2. Tell the people who waited for the release: the customers who reported the problems, and the teams that depend on the fix. Devices that already have the problem still need a restart. A new version only fixes devices that update to it.
+2. Tell the people who waited for the release: the customers who reported the problems, and the teams that depend on the fix. Devices that do not update keep the old behavior.
