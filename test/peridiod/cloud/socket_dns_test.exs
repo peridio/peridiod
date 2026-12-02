@@ -3,6 +3,7 @@ defmodule Peridiod.Cloud.SocketDnsTest do
   use ExUnit.Case, async: false
 
   alias Peridiod.Cloud.Socket
+  alias Slipstream.Commands.OpenConnection
   alias Slipstream.Configuration
   alias Slipstream.Socket, as: SSocket
 
@@ -26,6 +27,13 @@ defmodule Peridiod.Cloud.SocketDnsTest do
     on_exit(fn -> :sys.replace_state(Peridiod.Cloud, &%{&1 | device_api_ip_cache: previous}) end)
   end
 
+  # The command `reconnect/1` schedules for the socket process carries the config the
+  # connection dials.
+  defp assert_dials(host) do
+    assert_receive {:__slipstream_command__, %OpenConnection{config: %{uri: %{host: ^host}}}},
+                   1_000
+  end
+
   defp host(socket), do: socket.channel_config.uri.host
 
   defp nxdomain, do: {:error, %{reason: :nxdomain}}
@@ -37,6 +45,7 @@ defmodule Peridiod.Cloud.SocketDnsTest do
     assert host(socket) == "192.0.2.10"
     assert socket.assigns.mode == :ip
     assert socket.assigns.device_api_ip == "192.0.2.10"
+    assert_dials("192.0.2.10")
   end
 
   test "a disconnect while on the IP returns to the hostname" do
@@ -45,9 +54,12 @@ defmodule Peridiod.Cloud.SocketDnsTest do
     {:noreply, socket} = Socket.handle_disconnect(nxdomain(), socket())
     assert host(socket) == "192.0.2.10"
 
+    assert_dials("192.0.2.10")
+
     assert {:noreply, socket} = Socket.handle_disconnect(:closed, socket)
     assert host(socket) == @host
     assert socket.assigns.mode == :host
+    assert_dials(@host)
   end
 
   test "an nxdomain with an empty cache reconnects to the hostname" do
@@ -56,6 +68,7 @@ defmodule Peridiod.Cloud.SocketDnsTest do
     assert {:noreply, socket} = Socket.handle_disconnect(nxdomain(), socket())
     assert host(socket) == @host
     assert socket.assigns.mode == :host
+    assert_dials(@host)
   end
 
   test "an nxdomain with an empty cache returns to the hostname after an IP connection" do
