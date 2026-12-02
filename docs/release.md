@@ -44,9 +44,11 @@ The tag starts `.github/workflows/build_push_release.yml`:
 3. `create_debs`: jammy and noble, arm64 and amd64.
 4. `create_rpms`: rhel9, arm64 and amd64.
 
-When the workflow is done, the release has 4 deb files and 2 rpm files. Check with `gh release view 3.5.0`, and check that `peridio/peridiod:latest` points to the new version.
+When the workflow is done, the release has 4 deb files and 2 rpm files. Check with `gh release view 3.5.0`. For a stable version (no `-` in the tag), also check that `peridio/peridiod:latest` points to it. A prerelease tag, such as `3.5.0-rc.1`, does not move `latest`.
 
-If a job fails, re-run that job. A re-run uses the workflow files at the tagged commit. If the fix is in `.github/workflows/` or `release/` and merged after the tag, a re-run does not use it. Make a new patch version and tag instead. `create_release` skips a release that exists, and the uploads replace files that are already there. Do not delete or move a tag after its packages are published.
+If a job fails because of a transient problem, such as a network error, re-run that job. A re-run uses the source tree at the tagged commit. If the fix changes any file in that tree (the workflows, `release/`, `mix.lock` or code) and was merged after the tag, a re-run does not use it. Make a new patch version and tag instead. `create_release` skips a release that exists, and the uploads replace files that are already there. Do not delete or move a tag after its packages are published.
+
+Do not re-run `create_container_manifest` for an older stable tag after a newer stable release exists. The job moves `peridio/peridiod:latest` back to the version of that tag.
 
 ## 5. meta-peridio
 
