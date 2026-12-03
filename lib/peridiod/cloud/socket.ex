@@ -566,11 +566,16 @@ defmodule Peridiod.Cloud.Socket do
   end
 
   # The connection config is fixed when the socket connects, and `reconnect/1` reuses it,
-  # so the target host is switched by replacing the config. TLS keeps verifying the
-  # hostname because the server name indication is part of the config's TLS options.
+  # so the target host is switched by replacing the config. Mint dials the address and uses
+  # the hostname for the `Host` header, the server name indication and the certificate check.
   defp use_ip(socket, address) do
     config = socket.assigns.hostname_config
-    %{socket | channel_config: %{config | uri: %{config.uri | host: address}}}
+    mint_opts = Keyword.put(config.mint_opts, :hostname, socket.assigns.device_api_host)
+
+    %{
+      socket
+      | channel_config: %{config | uri: %{config.uri | host: address}, mint_opts: mint_opts}
+    }
   end
 
   defp use_hostname(socket) do
