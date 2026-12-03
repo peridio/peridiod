@@ -9,7 +9,7 @@
 
 * Bug fixes
   * [Cloud] Restart the cloud socket when its connection stalls without an event. A connection attempt that gets no upgrade response, or a connection process that dies, left the device with no WebSocket until peridiod restarted, while HTTP polling continued and the device showed as offline. The first watchdog check is randomized, so devices that start together do not restart their sockets at the same time.
-  * [Cloud] After a DNS lookup fails with `nxdomain` and a device API address is cached, try to reconnect the WebSocket through that address. Before, only HTTP requests used the cached address, and the WebSocket dialed the hostname again on every attempt. The device API must accept the IP address as the host of the WebSocket request, as it does for HTTP requests. TLS still verifies the server certificate against the device API hostname. If the attempt through the IP address fails or the connection closes, peridiod tries the hostname again.
+  * [Cloud] After a DNS lookup fails with `nxdomain` and a device API address is cached, try to reconnect the WebSocket through that address. Before, only HTTP requests used the cached address, and the WebSocket dialed the hostname again on every attempt. peridiod connects to the cached address but keeps the device API hostname as the `Host` header of the WebSocket request and for the TLS server name and certificate check. If the attempt through the IP address fails or the connection closes, peridiod tries the hostname again.
 
 ## 3.5.1
 
