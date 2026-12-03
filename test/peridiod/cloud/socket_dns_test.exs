@@ -79,10 +79,12 @@ defmodule Peridiod.Cloud.SocketDnsTest do
     put_ip_cache(["192.0.2.10"])
     {:noreply, ip_socket} = Socket.handle_disconnect(nxdomain(), socket())
     assert host(ip_socket) == "192.0.2.10"
+    assert_dials("192.0.2.10", @host)
 
     put_ip_cache([])
     assert {:noreply, socket} = Socket.handle_disconnect(nxdomain(), ip_socket)
     assert host(socket) == @host
     assert socket.assigns.mode == :host
+    assert_dials(@host)
   end
 end
