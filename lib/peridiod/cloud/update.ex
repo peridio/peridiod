@@ -156,7 +156,7 @@ defmodule Peridiod.Cloud.Update do
 
         client =
           Cloud.get_client()
-          |> Map.put(:device_api_host, "https://#{address}")
+          |> Cloud.put_device_api_ip(address)
 
         update_check(client)
         |> update_response()
