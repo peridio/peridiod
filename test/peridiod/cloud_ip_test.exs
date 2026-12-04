@@ -28,8 +28,17 @@ defmodule Peridiod.CloudIPTest do
       refute Keyword.has_key?(opts, :hostname)
     end
 
+    test "returns the client unchanged when the host has no scheme or host" do
+      for device_api_host <- ["device.example.com", "https://", ""] do
+        original = client(device_api_host, transport_opts: [verify: :verify_peer])
+
+        assert Cloud.put_device_api_ip(original, "192.0.2.10") == original
+      end
+    end
+
     test "sends the hostname as the Host header of the request" do
       {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      on_exit(fn -> :gen_tcp.close(listener) end)
       {:ok, port} = :inet.port(listener)
 
       server =
