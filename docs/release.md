@@ -11,7 +11,7 @@ The examples use `3.5.0` and the previous version `3.4.1`. Use your versions.
 
 1. Create a Linear issue for the release (for example `Release peridiod 3.5.0`), and link the issues of the changes it contains. Its identifier (for example `ENG-2979`) starts the title of the release PR. PRs for the changes use the identifier of their own issue.
 2. Make sure that the `Build and test` check on the latest commit of `main` passes (see the commit's checks on GitHub). `mix hex.audit` fails when a new advisory is published for a dependency, even if no code changed. Fix advisories in a separate PR before the release PR, for example `ENG-2979: Update cowboy, cowlib, plug and ranch for new hex.audit advisories`.
-3. List the changes since the last tag with `git log <last tag>..main`. Each one needs an entry in `CHANGELOG.md`. PRs do not have to add their own entry, so you write the missing ones in the release PR.
+3. Fetch the latest commits and tags with `git fetch origin --tags`, then list the changes since the last tag with `git log <last tag>..origin/main`. Each one needs an entry in `CHANGELOG.md`. PRs do not have to add their own entry, so you write the missing ones in the release PR.
 4. Choose the version. Use a minor version (`3.5.0`) if the release has new features, and a patch version (`3.4.2`) if it has only fixes.
 
 ## 2. Release PR
@@ -46,7 +46,7 @@ The tag starts `.github/workflows/build_push_release.yml`:
 
 When the workflow is done, the release has 4 deb files and 2 rpm files. Check with `gh release view 3.5.0`. For a stable version (no `-` in the tag), also check that `peridio/peridiod:latest` points to it. A prerelease tag, such as `3.5.0-rc.1`, does not move `latest`.
 
-If a job fails because of a transient problem, such as a network error, re-run that job. A re-run uses the source tree at the tagged commit. If the fix changes any file in that tree (the workflows, `release/`, `mix.lock` or code) and was merged after the tag, a re-run does not use it. Make a new patch version and tag instead. `create_release` skips a release that exists, and the uploads replace files that are already there. Do not delete or move a tag after its packages are published.
+If a job fails because of a transient problem, such as a network error, re-run that job. A re-run uses the source tree at the tagged commit. If the fix changes any file in that tree (the workflows, `release/`, `mix.lock` or code) and was merged after the tag, a re-run does not use it. Make a new tag instead: the next patch version for a stable release, or the next prerelease tag (for example `3.5.0-rc.2`) for a prerelease, so that a fix does not publish a stable release or move `latest`. `create_release` skips a release that exists, and the uploads replace files that are already there. Do not delete or move a tag after its packages are published.
 
 Do not re-run any job that makes `create_container_manifest` run again for an older stable tag after a newer stable release exists. That includes re-running the whole workflow, and re-running `create_release` or `create_container_images`, because their dependent jobs run again. The manifest job moves `peridio/peridiod:latest` back to the version of that tag. Re-running only `create_debs` or `create_rpms` does not move `latest`.
 
