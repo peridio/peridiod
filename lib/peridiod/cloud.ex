@@ -18,6 +18,32 @@ defmodule Peridiod.Cloud do
     GenServer.call(pid_or_name, :get_device_api_ip_cache)
   end
 
+  @doc """
+  Points a client at a device API IP address instead of its hostname.
+
+  Mint dials the address and uses the client's hostname for the `Host` header, the server
+  name indication and the certificate check. The client's `device_api_host` must have a
+  scheme and a host. Otherwise the client is returned unchanged.
+  """
+  def put_device_api_ip(
+        %{device_api_host: device_api_host, adapter: {mod, opts}} = client,
+        address
+      ) do
+    case URI.parse(device_api_host) do
+      %URI{scheme: scheme, host: hostname}
+      when is_binary(scheme) and is_binary(hostname) and hostname != "" ->
+        %{
+          client
+          | device_api_host: "#{scheme}://#{address}",
+            adapter: {mod, Keyword.put(opts, :hostname, hostname)}
+        }
+
+      _ ->
+        Logger.warning("[Cloud] The device API host has no scheme or host, not using the address")
+        client
+    end
+  end
+
   def update_client_headers(pid_or_name \\ __MODULE__, opts) do
     GenServer.call(pid_or_name, {:update_client_headers, opts})
   end

@@ -689,7 +689,7 @@ defmodule Peridiod.Cloud.Socket do
 
   defp api_client(%{assigns: %{mode: :ip, device_api_ip: device_api_ip}}) do
     Cloud.get_client()
-    |> Map.put(:device_api_host, "https://#{device_api_ip}")
+    |> Cloud.put_device_api_ip(device_api_ip)
   end
 
   defp api_client(_socket) do
