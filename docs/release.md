@@ -44,7 +44,7 @@ The tag starts `.github/workflows/build_push_release.yml`:
 3. `create_debs`: jammy and noble, arm64 and amd64.
 4. `create_rpms`: rhel9, arm64 and amd64.
 
-When the workflow is done, the release has 4 deb files and 2 rpm files. Check with `gh release view 3.5.0`. For a stable version (no `-` in the tag), also check that `peridio/peridiod:latest` points to it. A prerelease tag, such as `3.5.0-rc.1`, does not move `latest`.
+When the workflow is done, the release has 4 deb files and 2 rpm files. Check with `gh release view 3.5.0`. For a stable version (no `-` in the tag), also check that `peridio/peridiod:latest` points to it. A prerelease tag, such as `3.5.0-rc.1`, does not move `latest`. The deb packages use the tag as their version, so `dpkg` sorts `3.5.0-rc.2` above `3.5.0`. Keep prerelease packages off production devices. A test device that installed one needs an explicit downgrade to get `3.5.0`, because the stable package is not a normal upgrade for it.
 
 If a job fails because of a transient problem, such as a network error, re-run that job. A re-run uses the source tree at the tagged commit. If the fix changes any file in that tree (the workflows, `release/`, `mix.lock` or code) and was merged after the tag, a re-run does not use it. Make a new tag instead: the next patch version for a stable release, or the next prerelease tag (for example `3.5.0-rc.2`) for a prerelease, so that a fix does not publish a stable release or move `latest`. `create_release` skips a release that exists, and the uploads replace files that are already there. Do not delete or move a tag after its packages are published.
 
