@@ -1,5 +1,10 @@
 # peridiod releases
 
+## Unreleased
+
+* Bug fixes
+  * [Update] When fwup rejects a binary during a bundle install, report only the error. Before, the binary was also stamped as installed and reported as complete.
+
 ## 3.5.2
 
 * Upgrade notes

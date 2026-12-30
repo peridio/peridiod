@@ -185,8 +185,7 @@ defmodule Peridiod.Binary.Installer do
       state.installer_state
     ])
     |> installer_resp(state)
-    |> installer_progress()
-    |> installer_complete()
+    |> installer_info()
   end
 
   defp installer_resp({ok, installer_state}, state) when ok in [:ok, :noreply] do
@@ -233,6 +232,11 @@ defmodule Peridiod.Binary.Installer do
     try_send(state.callback, {Installer, state.binary_metadata.prn, {:error, error}})
     {:stop, :normal, state}
   end
+
+  # A message from the installer can end the install in success or in failure
+  defp installer_info({:noreply, state}), do: {:noreply, state}
+  defp installer_info({:stop, :normal, _state} = resp), do: installer_complete(resp)
+  defp installer_info({:stop, _error, _state} = resp), do: installer_error(resp)
 
   defp installer_error({:stop, error, state}) do
     Logger.error("[Installer #{state.binary_metadata.prn}] Error #{inspect(error)}")
