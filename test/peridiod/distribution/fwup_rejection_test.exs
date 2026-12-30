@@ -106,6 +106,28 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
       refute_receive {Distribution.Server, :install, {:error, _}}, 300
     end
 
+    test "fwup finishing with a non-zero code fails the update", context do
+      server = start_server(context)
+      Distribution.Server.apply_update(server, distribution("non-zero", @silent_url))
+
+      send(server, {:fwup, {:ok, 1, "halted"}})
+
+      assert_receive {Distribution.Server, :install, {:error, message}}, 1_000
+      assert message =~ "fwup finished with code 1"
+      assert Distribution.Server.currently_downloading_uuid(server) == nil
+      assert started_downloads(context) == []
+      refute_receive {Distribution.Server, :install, _}, 300
+    end
+
+    test "a successful install lets go of its download", context do
+      server = start_server(context)
+      Distribution.Server.apply_update(server, distribution("installed", @silent_url))
+
+      send(server, {:fwup, {:ok, 0, ""}})
+
+      assert %{status: :idle, download: nil, download_ref: nil} = :sys.get_state(server)
+    end
+
     test "data from a download that was replaced doesn't reach fwup", context do
       server = start_server(context)
       Distribution.Server.apply_update(server, distribution("current", @silent_url))

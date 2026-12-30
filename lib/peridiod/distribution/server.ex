@@ -231,7 +231,20 @@ defmodule Peridiod.Distribution.Server do
       {:ok, 0, _message} ->
         Logger.info("[Distributions] FWUP Finished")
         try_send(state.callback, {__MODULE__, :install, :complete})
-        {:noreply, cancel_url_wait(%State{state | fwup: nil, distribution: nil, status: :idle})}
+
+        state = %State{
+          state
+          | fwup: nil,
+            download: nil,
+            download_ref: nil,
+            distribution: nil,
+            status: :idle
+        }
+
+        {:noreply, cancel_url_wait(state)}
+
+      {:ok, code, message} ->
+        {:noreply, fail_update(state, "fwup finished with code #{code}: #{message}")}
 
       {:progress, percent} ->
         try_send(state.callback, {__MODULE__, :install, {:percent, percent}})
@@ -251,7 +264,8 @@ defmodule Peridiod.Distribution.Server do
     handle_info({:download, event}, %State{state | download: sender})
   end
 
-  # A download that has been stopped or replaced
+  # An event from a download that is no longer current. Only processes under
+  # Downloader.Supervisor call the handler, so the sender is one of them.
   def handle_info({:download_event, _ref, sender, _event}, state) do
     _ = DynamicSupervisor.terminate_child(Downloader.Supervisor, sender)
     {:noreply, state}
