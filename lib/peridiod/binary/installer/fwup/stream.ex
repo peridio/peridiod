@@ -92,7 +92,8 @@ defmodule Peridiod.Binary.Installer.Fwup.Stream do
   def handle_info({port, {:data, <<"ER", code::16, message::binary>>}}, state) do
     dispatch(state, {:error, code, message})
     _ = Port.close(port)
-    {:stop, message, %{state | port: nil}}
+    # a shutdown reason: fwup refusing firmware isn't a crash of this process
+    {:stop, {:shutdown, {:fwup_error, message}}, %{state | port: nil}}
   end
 
   def handle_info({port, {:data, <<"OK", code::16, message::binary>>}}, state) do

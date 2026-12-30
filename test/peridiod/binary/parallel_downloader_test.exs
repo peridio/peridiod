@@ -12,6 +12,34 @@ defmodule Peridiod.Binary.ParallelDownloaderTest do
   alias Peridiod.Binary.Downloader.RetryConfig
   alias Peridiod.Binary.ParallelDownloaderTest.FakeCache
 
+  describe "stopping" do
+    setup :start_cache
+
+    @tag capture_log: true
+    test "takes the chunk downloaders with it", %{cache_pid: cache_pid} do
+      {:ok, downloader_pid} =
+        ParallelDownloader.start_link(
+          "test-parallel-stop",
+          "http://localhost:4001/silent/1M.bin",
+          1_048_576,
+          262_144,
+          2,
+          "test-parallel-stop.bin",
+          cache_pid,
+          fn _event -> :ok end,
+          %RetryConfig{}
+        )
+
+      %{active_downloads: active} = :sys.get_state(downloader_pid)
+      chunks = Map.values(active)
+      assert length(chunks) == 2
+
+      GenServer.stop(downloader_pid)
+
+      refute Enum.any?(chunks, &Process.alive?/1)
+    end
+  end
+
   describe "successful parallel download" do
     setup :start_cache
 

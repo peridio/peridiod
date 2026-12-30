@@ -42,6 +42,7 @@ defmodule Peridiod.Distribution.Server do
             status: status(),
             update_reschedule_timer: nil | :timer.tref(),
             download: nil | GenServer.server(),
+            download_ref: nil | reference(),
             fwup: nil | GenServer.server(),
             fwup_config: Fwup.Config.t(),
             distribution: nil | Distribution.t(),
@@ -67,6 +68,7 @@ defmodule Peridiod.Distribution.Server do
               update_reschedule_timer: nil,
               fwup: nil,
               download: nil,
+              download_ref: nil,
               fwup_config: nil,
               distribution: nil,
               callback: nil,
@@ -180,8 +182,8 @@ defmodule Peridiod.Distribution.Server do
         {from, _ref},
         %State{} = state
       ) do
-    state = maybe_update_firmware(distribution, state)
-    {:reply, state.status, %{state | callback: from}}
+    state = maybe_update_firmware(distribution, %{state | callback: from})
+    {:reply, state.status, state}
   end
 
   def handle_call(:currently_downloading_uuid, _from, %State{distribution: nil} = state) do
@@ -236,12 +238,23 @@ defmodule Peridiod.Distribution.Server do
         {:noreply, %State{state | status: {:updating, percent}}}
 
       {:error, _, message} ->
-        try_send(state.callback, {__MODULE__, :install, {:error, message}})
-        {:noreply, cancel_url_wait(%State{state | status: {:fwup_error, message}})}
+        {:noreply, fail_update(state, message)}
 
       _ ->
         {:noreply, state}
     end
+  end
+
+  # Download events are tagged with the ref of the download they belong to. The sender
+  # is the process to stop, which is not the one started if its supervisor restarted it.
+  def handle_info({:download_event, ref, sender, event}, %State{download_ref: ref} = state) do
+    handle_info({:download, event}, %State{state | download: sender})
+  end
+
+  # A download that has been stopped or replaced
+  def handle_info({:download_event, _ref, sender, _event}, state) do
+    _ = DynamicSupervisor.terminate_child(Downloader.Supervisor, sender)
+    {:noreply, state}
   end
 
   # messages from Download
@@ -370,55 +383,45 @@ defmodule Peridiod.Distribution.Server do
     end
   end
 
-  def handle_info({:EXIT, _, error}, state) do
-    try_send(state.callback, {__MODULE__, :install, {:error, error}})
+  # fwup normally reports how it ended before it exits. Reaching here with it still
+  # current means it went away without a word.
+  def handle_info({:EXIT, pid, reason}, %State{fwup: pid} = state) do
+    message = "fwup exited: #{inspect(reason)}"
+    Logger.error("[Distributions] #{message}")
+    {:noreply, fail_update(state, message)}
+  end
+
+  def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
+
+  def handle_info({:async_stream_small_chunk_file, _file_path}, %State{fwup: nil} = state) do
+    Logger.debug("[Distributions] Ignoring chunk for an update that has ended")
     {:noreply, state}
   end
 
   def handle_info({:async_stream_small_chunk_file, file_path}, %State{} = state) do
-    try do
-      case File.read(file_path) do
-        {:ok, data} ->
-          if state.fwup do
-            try do
-              send_chunk_to_fwup!(state.fwup, data, 2000)
-
-              Logger.debug(
-                "[Distributions] Small chunk streamed successfully: #{Path.basename(file_path)}"
-              )
-
-              # Small chunk complete, continue with next chunk in sequence
-              {:noreply, stream_ready_chunks_in_order(state)}
-            rescue
-              e ->
-                Logger.error("[Distributions] Failed to send small chunk to FWUP: #{inspect(e)}")
-
-                state = %{
-                  state
-                  | status: {:fwup_error, "Small chunk streaming failed: #{inspect(e)}"}
-                }
-
-                {:noreply, state}
-            end
-          else
-            Logger.error(
-              "[Distributions] FWUP process not available during small chunk streaming"
+    case File.read(file_path) do
+      {:ok, data} ->
+        case send_to_fwup(state.fwup, data, 2000) do
+          :ok ->
+            Logger.debug(
+              "[Distributions] Small chunk streamed successfully: #{Path.basename(file_path)}"
             )
 
-            state = %{state | status: {:fwup_error, "FWUP process not available"}}
-            {:noreply, state}
-          end
+            # Small chunk complete, continue with next chunk in sequence
+            {:noreply, stream_ready_chunks_in_order(state)}
 
-        {:error, reason} ->
-          Logger.error("[Distributions] Failed to read small chunk file: #{inspect(reason)}")
-          state = %{state | status: {:fwup_error, "Small chunk read failed: #{inspect(reason)}"}}
-          {:noreply, state}
-      end
-    rescue
-      e ->
-        Logger.error("[Distributions] Exception during small chunk streaming: #{inspect(e)}")
-        state = %{state | status: {:fwup_error, "Small chunk streaming exception: #{inspect(e)}"}}
-        {:noreply, state}
+          # its exit is on the way
+          :gone ->
+            {:noreply, state}
+
+          {:error, message} ->
+            Logger.error("[Distributions] Failed to send small chunk to FWUP: #{message}")
+            {:noreply, fail_update(state, message)}
+        end
+
+      {:error, reason} ->
+        Logger.error("[Distributions] Failed to read small chunk file: #{inspect(reason)}")
+        {:noreply, fail_update(state, "Small chunk read failed: #{inspect(reason)}")}
     end
   end
 
@@ -533,13 +536,15 @@ defmodule Peridiod.Distribution.Server do
          %{distributions_cache_download: true} = state
        ) do
     state = cancel_url_wait(state)
-    handler_fun = download_handler_fun()
+    download_ref = make_ref()
+    handler_fun = download_handler_fun(download_ref)
     firmware_uuid = distribution.firmware_meta.uuid
     firmware_url = distribution.firmware_url
 
     state = %{
       state
       | status: {:updating, 0},
+        download_ref: download_ref,
         distribution: distribution,
         url_refresh: UrlRefresh.new(state.config),
         downloaded_bytes: 0,
@@ -574,10 +579,7 @@ defmodule Peridiod.Distribution.Server do
               "[Distributions] Failed to start fwup for cached file: #{inspect(reason)}"
             )
 
-            %State{
-              state
-              | status: {:fwup_error, "Failed to apply cached firmware: #{inspect(reason)}"}
-            }
+            fail_update(state, "Failed to apply cached firmware: #{inspect(reason)}")
         end
 
       _ ->
@@ -629,12 +631,17 @@ defmodule Peridiod.Distribution.Server do
         case plan do
           {:non_parallel_resume, _existing_size} ->
             # Start async pre-streaming and store the download plan to execute after completion
-            state_with_prestream = pre_stream_existing_if_needed(plan, state_with_fwup)
+            case pre_stream_existing_if_needed(plan, state_with_fwup) do
+              # the update failed before it could be streamed
+              %State{fwup: nil} = failed ->
+                failed
 
-            %State{
-              state_with_prestream
-              | pending_download_plan: {plan, distribution, handler_fun}
-            }
+              state_with_prestream ->
+                %State{
+                  state_with_prestream
+                  | pending_download_plan: {plan, distribution, handler_fun}
+                }
+            end
 
           _ ->
             # No pre-streaming needed, start download immediately
@@ -649,7 +656,8 @@ defmodule Peridiod.Distribution.Server do
   @spec do_apply_firmware(Distribution.t(), State.t()) :: State.t()
   defp do_apply_firmware(%Distribution{} = distribution, state) do
     state = cancel_url_wait(state)
-    handler_fun = download_handler_fun()
+    download_ref = make_ref()
+    handler_fun = download_handler_fun(download_ref)
     firmware_uuid = distribution.firmware_meta.uuid
     firmware_url = distribution.firmware_url
 
@@ -672,6 +680,7 @@ defmodule Peridiod.Distribution.Server do
       state
       | status: {:updating, 0},
         download: download,
+        download_ref: download_ref,
         fwup: fwup,
         distribution: distribution,
         url_refresh: UrlRefresh.new(state.config),
@@ -734,37 +743,31 @@ defmodule Peridiod.Distribution.Server do
 
   defp get_file_info(_), do: %{size: "invalid path", hash: "invalid path"}
 
-  # fwup can exit on its own, for example when it refuses the firmware, while the
-  # download keeps arriving. Its exit is reported as an fwup message, so a chunk for a
-  # fwup that is gone is dropped here and must not take the server down. If it did, the
-  # server would restart without remembering which firmware it was downloading.
-  # For the paths that already turn a failure into an fwup error with `rescue`.
-  # GenServer.call exits when fwup is gone and `rescue` does not catch exits, so raise.
-  defp send_chunk_to_fwup!(fwup, data, timeout \\ 60_000) do
+  # fwup can exit on its own, for example when it refuses the firmware, and a chunk can
+  # be on its way to it. `:gone` leaves the outcome to fwup's own report, which is next
+  # in the mailbox. A timeout means fwup is alive and missed the chunk: carrying on would
+  # feed it a stream with a hole.
+  defp send_to_fwup(fwup, data, timeout) do
     :ok = Fwup.Stream.send_chunk(fwup, data, timeout)
   catch
-    :exit, reason -> raise "fwup is not running: #{inspect(reason)}"
+    :exit, {:timeout, _call} = reason ->
+      {:error, "fwup did not take a chunk of firmware: #{inspect(reason)}"}
+
+    :exit, _reason ->
+      :gone
   end
 
   defp stream_to_fwup(%State{fwup: nil} = state, _data), do: {:ok, state}
 
   defp stream_to_fwup(%State{fwup: fwup} = state, data) do
-    Fwup.Stream.send_chunk(fwup, data, fwup_chunk_timeout_ms())
-    {:ok, state}
-  catch
-    # The call timed out: fwup is alive and missed this chunk. Carrying on would feed it a
-    # stream with a hole and count the bytes as sent, so a resume would skip them.
-    :exit, {:timeout, _call} = reason ->
-      message = "fwup did not take a chunk of firmware: #{inspect(reason)}"
-      Logger.error("[Distributions] #{message}")
-      try_send(state.callback, {__MODULE__, :install, {:error, message}})
+    case send_to_fwup(fwup, data, fwup_chunk_timeout_ms()) do
+      {:error, message} ->
+        Logger.error("[Distributions] #{message}")
+        {:fwup_failed, fail_update(state, message)}
 
-      {:fwup_failed,
-       cancel_url_wait(%State{maybe_stop_fwup(state) | status: {:fwup_error, message}})}
-
-    # fwup is gone, which it reports as an fwup message of its own
-    :exit, _reason ->
-      {:ok, state}
+      _ok_or_gone ->
+        {:ok, state}
+    end
   end
 
   # how long fwup gets to take a chunk
@@ -929,9 +932,10 @@ defmodule Peridiod.Distribution.Server do
     end
   end
 
-  defp download_handler_fun() do
+  defp download_handler_fun(download_ref) do
     pid = self()
-    &send(pid, {:download, &1})
+    # self() is evaluated by the download process that calls the function
+    &send(pid, {:download_event, download_ref, self(), &1})
   end
 
   defp get_content_length(url) do
@@ -1023,29 +1027,54 @@ defmodule Peridiod.Distribution.Server do
     end
   end
 
-  defp maybe_stop_fwup(%State{fwup: nil} = state), do: state
+  defp stop_download(%State{download: nil} = state), do: state
 
-  defp maybe_stop_fwup(%State{fwup: fwup} = state) when is_pid(fwup) do
-    case Process.alive?(fwup) do
-      true -> GenServer.stop(fwup, :normal, 5000)
-      false -> :ok
-    end
-
-    %State{state | fwup: nil}
+  defp stop_download(%State{download: download} = state) do
+    # :not_found when it has already finished
+    _ = DynamicSupervisor.terminate_child(Downloader.Supervisor, download)
+    %State{state | download: nil}
   end
 
-  defp reset_update_state(%State{} = state) do
-    state = maybe_stop_fwup(state)
-    state = maybe_cancel_timer(state)
-    state = cancel_url_wait(state)
+  # Killed, not stopped: fwup may already be exiting with an error of its own, which
+  # `GenServer.stop/3` would raise here, and it may be too busy to answer.
+  defp stop_fwup(%State{fwup: nil} = state), do: state
 
-    # Notify callback of the failure
-    try_send(state.callback, {__MODULE__, :install, {:error, :http_download_failed}})
+  defp stop_fwup(%State{fwup: fwup} = state) do
+    monitor = Process.monitor(fwup)
+    Process.unlink(fwup)
+    Process.exit(fwup, :kill)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^fwup, _reason} -> %State{state | fwup: nil}
+    end
+  end
+
+  # Messages the ended update left behind, which the next one must not act on
+  defp flush_update_messages() do
+    receive do
+      {:fwup, _message} -> flush_update_messages()
+      {:async_stream_file, _file_path, _offset} -> flush_update_messages()
+      {:async_stream_small_chunk_file, _file_path} -> flush_update_messages()
+    after
+      0 -> :ok
+    end
+  end
+
+  # Ends the update in progress. Nothing of it keeps running and the firmware is no
+  # longer reported as downloading.
+  defp clear_update(%State{} = state) do
+    state =
+      state
+      |> stop_download()
+      |> stop_fwup()
+      |> maybe_cancel_timer()
+      |> cancel_url_wait()
+
+    :ok = flush_update_messages()
 
     %State{
       state
-      | status: :idle,
-        download: nil,
+      | download_ref: nil,
         distribution: nil,
         download_file_path: nil,
         async_streaming: nil,
@@ -1058,6 +1087,22 @@ defmodule Peridiod.Distribution.Server do
         parallel_progress_bytes: 0,
         parallel_total_size: nil
     }
+  end
+
+  # fwup can't take, or wouldn't take, this firmware
+  defp fail_update(%State{} = state, message) do
+    state = clear_update(state)
+    try_send(state.callback, {__MODULE__, :install, {:error, message}})
+    %State{state | status: {:fwup_error, message}}
+  end
+
+  defp reset_update_state(%State{} = state) do
+    state = clear_update(state)
+
+    # Notify callback of the failure
+    try_send(state.callback, {__MODULE__, :install, {:error, :http_download_failed}})
+
+    %State{state | status: :idle}
   end
 
   defp refresh_decision(%State{url_refresh: %UrlRefresh{} = url_refresh}, status, detail),
@@ -1137,7 +1182,8 @@ defmodule Peridiod.Distribution.Server do
   defp resume_download(%State{distribution: distribution} = state) do
     firmware_uuid = distribution.firmware_meta.uuid
     firmware_url = distribution.firmware_url
-    handler_fun = download_handler_fun()
+    download_ref = make_ref()
+    handler_fun = download_handler_fun(download_ref)
 
     result =
       if state.parallel_total_size do
@@ -1160,7 +1206,7 @@ defmodule Peridiod.Distribution.Server do
       end
 
     with {:ok, download} <- result do
-      {:ok, %State{state | download: download}}
+      {:ok, %State{state | download: download, download_ref: download_ref}}
     end
   end
 
@@ -1331,87 +1377,63 @@ defmodule Peridiod.Distribution.Server do
                 "[Distributions] CRITICAL: Attempted to stream chunk while another stream is active"
               )
 
-              %{
-                state
-                | status:
-                    {:fwup_error,
-                     "Concurrent streaming attempted - this indicates a bug in sequential ordering"}
-              }
+              fail_update(
+                state,
+                "Concurrent streaming attempted - this indicates a bug in sequential ordering"
+              )
           end
         end
 
       {:error, reason} ->
         Logger.error("[Distributions] Cannot stat chunk file: #{inspect(reason)}")
-        %{state | status: {:fwup_error, "Chunk file stat failed: #{inspect(reason)}"}}
+        fail_update(state, "Chunk file stat failed: #{inspect(reason)}")
     end
   end
 
   # Helper function for incremental streaming of large files
+  defp handle_async_stream_chunk(_file_path, _offset, %State{fwup: nil} = state) do
+    Logger.debug("[Distributions] Ignoring chunk for an update that has ended")
+    {:noreply, state}
+  end
+
   defp handle_async_stream_chunk(file_path, offset, %State{} = state) do
     try do
       case File.open(file_path, [:read, :binary]) do
         {:ok, file} ->
           :file.position(file, offset)
+          read = IO.binread(file, state.config.fwup_stream_chunk_bytes)
+          File.close(file)
 
-          case IO.binread(file, state.config.fwup_stream_chunk_bytes) do
+          case read do
             data when is_binary(data) ->
-              File.close(file)
               Logger.info("[Distributions] Sending chunk to FWUP: #{byte_size(data)} bytes")
 
-              # Send chunk to FWUP
-              if state.fwup do
-                try do
-                  send_chunk_to_fwup!(state.fwup, data)
-
+              case send_to_fwup(state.fwup, data, 60_000) do
+                :ok ->
                   # Schedule next chunk
-                  next_offset = offset + byte_size(data)
-                  send(self(), {:async_stream_file, file_path, next_offset})
-
+                  send(self(), {:async_stream_file, file_path, offset + byte_size(data)})
                   {:noreply, state}
-                rescue
-                  e ->
-                    Logger.error("[Distributions] Failed to send chunk to FWUP: #{inspect(e)}")
 
-                    state = %{
-                      state
-                      | async_streaming: nil,
-                        status: {:fwup_error, "Streaming failed: #{inspect(e)}"}
-                    }
+                # its exit is on the way
+                :gone ->
+                  {:noreply, state}
 
-                    {:noreply, state}
-                end
-              else
-                Logger.error("[Distributions] FWUP process not available during async streaming")
-
-                state = %{
-                  state
-                  | async_streaming: nil,
-                    status: {:fwup_error, "FWUP process not available"}
-                }
-
-                {:noreply, state}
+                {:error, message} ->
+                  Logger.error("[Distributions] Failed to send chunk to FWUP: #{message}")
+                  {:noreply, fail_update(state, message)}
               end
 
             :eof ->
-              File.close(file)
               Logger.info("[Distributions] Reached EOF during async streaming")
               send(self(), {:async_stream_file, file_path, state.async_streaming.file_size})
               {:noreply, state}
 
             {:error, reason} ->
-              File.close(file)
-
               Logger.error(
                 "[Distributions] Failed to read chunk during async streaming: #{inspect(reason)}"
               )
 
-              state = %{
-                state
-                | async_streaming: nil,
-                  status: {:fwup_error, "Read failed: #{inspect(reason)}"}
-              }
-
-              {:noreply, state}
+              {:noreply, fail_update(state, "Read failed: #{inspect(reason)}")}
           end
 
         {:error, reason} ->
@@ -1419,25 +1441,12 @@ defmodule Peridiod.Distribution.Server do
             "[Distributions] Failed to open file for async streaming: #{inspect(reason)}"
           )
 
-          state = %{
-            state
-            | async_streaming: nil,
-              status: {:fwup_error, "File open failed: #{inspect(reason)}"}
-          }
-
-          {:noreply, state}
+          {:noreply, fail_update(state, "File open failed: #{inspect(reason)}")}
       end
     rescue
       e ->
         Logger.error("[Distributions] Exception during async streaming: #{inspect(e)}")
-
-        state = %{
-          state
-          | async_streaming: nil,
-            status: {:fwup_error, "Streaming exception: #{inspect(e)}"}
-        }
-
-        {:noreply, state}
+        {:noreply, fail_update(state, "Streaming exception: #{inspect(e)}")}
     end
   end
 end

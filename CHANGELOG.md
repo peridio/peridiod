@@ -4,6 +4,9 @@
 
 * Bug fixes
   * [Update] When fwup rejects a binary during a bundle install, don't record it as installed. Before, a later bundle containing the same binary could skip it and report success.
+  * [Update] When fwup rejects the firmware of a distribution update, or exits, stop the download at once. Before, the whole file was still downloaded.
+  * [Update] After a failed install, stop reporting the firmware as `currently_downloading_uuid`. Peridio Cloud then counts a later offer of it as a new update attempt, which counts toward quarantine.
+  * [Cloud] Report an fwup error once, without `Unhandled handle_info` warnings or a `GenServer terminating` log.
 
 * Security
   * [Core] Update `mint` to 1.12.2, `hpax` to 1.1.1 and `uboot_env` to 1.0.3, and the test-only dependency `plug` to 1.21.0, to fix newly disclosed advisories. They include a critical one in `mint`, where the TLS hostname check is skipped when the trust store holds an end-entity certificate. `castore` and `telemetry` are updated along with them.

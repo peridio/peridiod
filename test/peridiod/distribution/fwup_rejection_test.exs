@@ -1,0 +1,165 @@
+defmodule Peridiod.Distribution.FwupRejectionTest do
+  use PeridiodTest.Case
+
+  alias Peridiod.{Config, Distribution}
+  alias Peridiod.Binary.{ChunkDownloader, Downloader, Downloader.Supervisor, ParallelDownloader}
+  alias Peridiod.Binary.Installer.Fwup
+
+  # fwup refuses this firmware, and the server never finishes sending it
+  @rejected_url "http://localhost:4001/held/fwup-reject.fw"
+  @silent_url "http://localhost:4001/silent/fwup.fw"
+  @chunk_bytes 16_384
+
+  @paths [
+    streamed: %{distributions_cache_download: false, distributions_download_parallel_count: 0},
+    cached: %{distributions_cache_download: true, distributions_download_parallel_count: 0},
+    parallel: %{distributions_cache_download: true, distributions_download_parallel_count: 2}
+  ]
+
+  setup context do
+    context = start_cache(context)
+    devpath = Path.join("test/workspace/install/#{context.test}", "fwup.img")
+    File.mkdir_p!(Path.dirname(devpath))
+
+    config =
+      struct(Config, Application.get_all_env(:peridiod))
+      |> Config.new()
+      |> Map.merge(%{
+        fwup_devpath: devpath,
+        fwup_extra_args: ["--unsafe", "-q"],
+        cache_dir: context.cache_dir,
+        cache_pid: context.cache_pid,
+        distributions_download_parallel_chunk_bytes: @chunk_bytes
+      })
+
+    # other test files leave downloads running
+    stop_downloads()
+    on_exit(&stop_downloads/0)
+
+    {:ok, config: config, existing: downloads()}
+  end
+
+  for {path, settings} <- @paths do
+    describe "fwup rejects a #{path} download" do
+      @describetag capture_log: true
+      @describetag settings: settings
+
+      test "the download stops and the firmware is forgotten", context do
+        server = start_server(context)
+
+        Distribution.Server.apply_update(server, distribution("rejected", @rejected_url))
+
+        assert_receive {Distribution.Server, :install, {:error, message}}, 5_000
+        assert message =~ "cannot install this firmware"
+
+        assert Distribution.Server.currently_downloading_uuid(server) == nil
+        assert {:fwup_error, ^message} = Distribution.Server.status(server)
+        assert started_downloads(context) == []
+        refute_receive {Distribution.Server, :install, {:error, _}}, 500
+      end
+
+      test "a later offer of the same firmware starts over", context do
+        server = start_server(context)
+        offer = distribution("offered-again", @rejected_url)
+
+        for _attempt <- 1..3 do
+          Distribution.Server.apply_update(server, offer)
+
+          assert_receive {Distribution.Server, :install, {:error, message}}, 5_000
+          assert message =~ "cannot install this firmware"
+          assert Distribution.Server.currently_downloading_uuid(server) == nil
+          assert started_downloads(context) == []
+        end
+
+        refute_receive {Distribution.Server, :install, {:error, _}}, 500
+      end
+
+      test "fwup exiting without a word fails the update", context do
+        server = start_server(context)
+
+        Distribution.Server.apply_update(server, distribution("killed", @silent_url))
+        %{fwup: fwup} = :sys.get_state(server)
+        Process.exit(fwup, :kill)
+
+        assert_receive {Distribution.Server, :install, {:error, _}}, 5_000
+        assert Distribution.Server.currently_downloading_uuid(server) == nil
+        assert started_downloads(context) == []
+        refute_receive {Distribution.Server, :install, {:error, _}}, 500
+      end
+    end
+  end
+
+  describe "messages that aren't about the current update" do
+    @describetag capture_log: true
+    @describetag settings: %{
+                   distributions_cache_download: false,
+                   distributions_download_parallel_count: 0
+                 }
+
+    test "an exit of some other linked process isn't an install error", context do
+      server = start_server(context)
+      Distribution.Server.apply_update(server, distribution("unrelated", @silent_url))
+
+      send(server, {:EXIT, spawn(fn -> :ok end), :normal})
+
+      assert {:updating, _} = Distribution.Server.status(server)
+      refute_receive {Distribution.Server, :install, {:error, _}}, 300
+    end
+
+    test "data from a download that was replaced doesn't reach fwup", context do
+      server = start_server(context)
+      Distribution.Server.apply_update(server, distribution("current", @silent_url))
+      stale_sender = spawn(fn -> Process.sleep(:infinity) end)
+
+      send(server, {:download_event, make_ref(), stale_sender, {:stream, "stale bytes"}})
+
+      assert %{downloaded_bytes: 0} = :sys.get_state(server)
+      assert {:updating, _} = Distribution.Server.status(server)
+      Process.exit(stale_sender, :kill)
+    end
+  end
+
+  defp start_server(context) do
+    config = Map.merge(context.config, context.settings)
+    start_supervised!(%{id: :server, start: {Distribution.Server, :start_link, [config, []]}})
+  end
+
+  defp distribution(uuid, url) do
+    firmware_meta = %{
+      "uuid" => uuid,
+      "version" => "1.0.0",
+      "platform" => "test",
+      "architecture" => "test",
+      "product" => "test"
+    }
+
+    {:ok, dist} = Distribution.parse(%{"firmware_meta" => firmware_meta, "firmware_url" => url})
+    dist
+  end
+
+  # download processes created by this test and still alive
+  defp started_downloads(context), do: downloads() -- context.existing
+
+  # every download process alive, chunk downloaders included
+  defp downloads do
+    modules = [Downloader, ParallelDownloader, ChunkDownloader, Fwup.Stream]
+
+    Enum.filter(Process.list(), fn pid ->
+      case Process.info(pid, :dictionary) do
+        {:dictionary, dictionary} ->
+          match?({module, :init, _} when is_atom(module), dictionary[:"$initial_call"]) and
+            elem(dictionary[:"$initial_call"], 0) in modules
+
+        nil ->
+          false
+      end
+    end)
+  end
+
+  # Terminated through the supervisor, which would restart a download that was killed
+  defp stop_downloads do
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(Downloader.Supervisor) do
+      DynamicSupervisor.terminate_child(Downloader.Supervisor, pid)
+    end
+  end
+end
