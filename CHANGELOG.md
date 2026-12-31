@@ -7,6 +7,8 @@
   * [Update] When fwup rejects the firmware of a distribution update, or exits, stop the download at once. Before, the whole file was still downloaded.
   * [Update] After a failed install, stop reporting the firmware as `currently_downloading_uuid`. Peridio Cloud then counts a later offer of it as a new update attempt, which counts toward quarantine.
   * [Cloud] Report an fwup error once, without `Unhandled handle_info` warnings or a `GenServer terminating` log.
+  * [Update] A download that retried after going quiet no longer stops when the connection it replaced closes. Before, it stopped and was started again from the first byte, which fwup could not read.
+  * [Update] After a failed install with the disk cache on, remove the `.part` file, so a later offer downloads the firmware again. A small `.part` file left by a restart no longer stalls the next update.
 
 * Security
   * [Core] Update `mint` to 1.12.2, `hpax` to 1.1.1 and `uboot_env` to 1.0.3, and the test-only dependency `plug` to 1.21.0, to fix newly disclosed advisories. They include a critical one in `mint`, where the TLS hostname check is skipped when the trust store holds an end-entity certificate. `castore` and `telemetry` are updated along with them.

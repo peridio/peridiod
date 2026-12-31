@@ -409,14 +409,13 @@ defmodule Peridiod.Distribution.Server do
   def handle_info({:async_stream_small_chunk_file, file_path}, %State{} = state) do
     case File.read(file_path) do
       {:ok, data} ->
-        case send_to_fwup(state.fwup, data, 2000) do
+        case send_to_fwup(state.fwup, data, fwup_chunk_timeout_ms()) do
           :ok ->
             Logger.debug(
               "[Distributions] Small chunk streamed successfully: #{Path.basename(file_path)}"
             )
 
-            # Small chunk complete, continue with next chunk in sequence
-            {:noreply, stream_ready_chunks_in_order(state)}
+            {:noreply, continue_after_cached_file(state)}
 
           # its exit is on the way
           :gone ->
@@ -441,21 +440,7 @@ defmodule Peridiod.Distribution.Server do
           "[Distributions] Async streaming complete for large chunk: #{Path.basename(file_path)}"
         )
 
-        # Clear async streaming state and continue with next chunk in sequence or pending download
-        state_cleared = %{state | async_streaming: nil}
-
-        # Check if we need to continue with pending download plan or stream next chunk
-        case state.pending_download_plan do
-          nil ->
-            # No pending download, check if we need to stream the next chunk
-            {:noreply, stream_ready_chunks_in_order(state_cleared)}
-
-          {plan, distribution, handler_fun} ->
-            download =
-              execute_cached_download_plan(plan, distribution, state_cleared, handler_fun)
-
-            {:noreply, %{state_cleared | download: download, pending_download_plan: nil}}
-        end
+        {:noreply, continue_after_cached_file(%{state | async_streaming: nil})}
 
       %{file_path: ^file_path} ->
         # Continue streaming this file
@@ -1078,17 +1063,25 @@ defmodule Peridiod.Distribution.Server do
   defp normalize_fwup_message(message), do: message
 
   # For an update fwup has finished. A download may still be running or waiting to
-  # start. A .part file is removed, since a later offer would try to resume it.
+  # start.
   defp finish_update(%State{download_file_path: path} = state) do
     # fwup is left to exit on its own
     state = clear_update(%State{state | fwup: nil})
-
-    if is_binary(path) and String.ends_with?(path, ".part") do
-      _ = File.rm(Cache.abs_path(state.config.cache_pid, path))
-    end
-
+    :ok = remove_part_file(state, path)
     state
   end
+
+  # For an update fwup has decided on, one way or the other. A later offer would
+  # resume a .part file left behind, and a bad one would fail every offer.
+  defp remove_part_file(%State{config: %{cache_pid: cache_pid}}, path) when is_binary(path) do
+    if String.ends_with?(path, ".part") do
+      _ = File.rm(Cache.abs_path(cache_pid, path))
+    end
+
+    :ok
+  end
+
+  defp remove_part_file(_state, _path), do: :ok
 
   defp stop_download(%State{download: nil} = state), do: state
 
@@ -1154,8 +1147,9 @@ defmodule Peridiod.Distribution.Server do
   end
 
   # fwup can't take, or wouldn't take, this firmware
-  defp fail_update(%State{} = state, message) do
+  defp fail_update(%State{download_file_path: path} = state, message) do
     state = clear_update(state)
+    :ok = remove_part_file(state, path)
     try_send(state.callback, {__MODULE__, :install, {:error, message}})
     %State{state | status: {:fwup_error, message}}
   end
@@ -1368,6 +1362,17 @@ defmodule Peridiod.Distribution.Server do
       _ ->
         state
     end
+  end
+
+  # A cached file has been streamed to fwup. Start the download that was waiting for
+  # it, or stream the next chunk.
+  defp continue_after_cached_file(%State{pending_download_plan: nil} = state),
+    do: stream_ready_chunks_in_order(state)
+
+  defp continue_after_cached_file(%State{pending_download_plan: pending} = state) do
+    {plan, distribution, handler_fun} = pending
+    download = execute_cached_download_plan(plan, distribution, state, handler_fun)
+    %State{state | download: download, pending_download_plan: nil}
   end
 
   defp stream_ready_chunks_in_order(%State{next_chunk_to_stream: nil} = state), do: state

@@ -202,6 +202,38 @@ defmodule Peridiod.Distribution.DownloadTest do
     end
   end
 
+  defmodule SlowFwup do
+    use GenServer
+
+    def init(_), do: {:ok, nil}
+
+    def handle_call({:send_chunk, _chunk}, _from, state) do
+      Process.sleep(2_500)
+      {:reply, :ok, state}
+    end
+  end
+
+  describe "fwup is slow to take a cached chunk" do
+    setup :setup_stream_download_server
+
+    test "the update carries on", %{config: config} do
+      {:ok, server} = Distribution.Server.start_link(config, [])
+      {:ok, slow_fwup} = GenServer.start(SlowFwup, nil)
+      chunk_file = Path.join(config.cache_dir, "slow-chunk")
+      File.mkdir_p!(config.cache_dir)
+      File.write!(chunk_file, "a chunk")
+
+      :sys.replace_state(server, &%{&1 | fwup: slow_fwup, status: {:updating, 0}})
+      send(server, {:async_stream_small_chunk_file, chunk_file})
+
+      assert %{status: {:updating, 0}, fwup: ^slow_fwup} = :sys.get_state(server, 10_000)
+
+      :sys.replace_state(server, &%{&1 | fwup: nil})
+      GenServer.stop(server)
+      GenServer.stop(slow_fwup)
+    end
+  end
+
   describe "fwup exits while the firmware is still downloading" do
     setup :setup_stream_download_server
 

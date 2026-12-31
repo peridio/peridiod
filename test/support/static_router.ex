@@ -74,6 +74,35 @@ defmodule PeridiodTest.StaticRouter do
     end
   end
 
+  # A link that goes quiet: the first request gets `@held_after` bytes and its
+  # connection is closed `@quiet_for` ms later. A resume gets the rest after
+  # `@rest_after` ms, so the first connection closes while the resume is under way.
+  @quiet_for 800
+  @rest_after 400
+
+  get "/quiet/:file" do
+    data = File.read!(Path.join("test/fixtures/binaries", file))
+    size = byte_size(data)
+
+    case get_req_header(conn, "range") do
+      ["bytes=" <> spec] ->
+        [first, _last] = String.split(spec, "-")
+        first = String.to_integer(first)
+        conn = put_resp_header(conn, "content-length", Integer.to_string(size - first))
+        conn = send_chunked(conn, 206)
+        Process.sleep(@rest_after)
+        {:ok, conn} = chunk(conn, binary_part(data, first, size - first))
+        conn
+
+      _ ->
+        conn = put_resp_header(conn, "content-length", Integer.to_string(size))
+        conn = send_chunked(conn, 200)
+        {:ok, conn} = chunk(conn, binary_part(data, 0, @held_after))
+        Process.sleep(@quiet_for)
+        conn
+    end
+  end
+
   # Says how long the firmware is and then sends none of it
   match "/silent/:file", via: :head do
     send_resp(conn, 200, File.read!(Path.join("test/fixtures/binaries", file)))

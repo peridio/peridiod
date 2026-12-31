@@ -172,6 +172,41 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
     end
   end
 
+  describe "the .part file of a disk cached download" do
+    @describetag capture_log: true
+    @describetag settings: %{
+                   distributions_cache_download: true,
+                   distributions_download_parallel_count: 0
+                 }
+
+    test "is removed when the install fails", context do
+      server = start_server(context)
+      partial = part_path(context, "failed")
+
+      Distribution.Server.apply_update(server, distribution("failed", @rejected_url))
+
+      assert_receive {Distribution.Server, :install, {:error, _}}, 5_000
+      refute File.exists?(partial)
+    end
+
+    test "that is small doesn't keep the rest from being downloaded", context do
+      server = start_server(context)
+      partial = part_path(context, "leftover")
+      File.mkdir_p!(Path.dirname(partial))
+      File.write!(partial, binary_part(File.read!("test/fixtures/binaries/fwup.fw"), 0, 64))
+
+      url = "http://localhost:4001/fwup.fw"
+      Distribution.Server.apply_update(server, distribution("leftover", url))
+
+      assert_receive {Distribution.Server, :install, :complete}, 10_000
+    end
+  end
+
+  defp part_path(context, uuid) do
+    part = Peridiod.Distribution.DownloadCache.part_file(uuid)
+    Peridiod.Cache.abs_path(context.config.cache_pid, part)
+  end
+
   describe "messages that aren't about the current update" do
     @describetag capture_log: true
     @describetag settings: %{
