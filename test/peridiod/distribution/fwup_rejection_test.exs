@@ -102,7 +102,7 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
         send(server, {:fwup, {:ok, 0, ""}})
 
         assert %{status: :idle, download: nil, download_ref: nil} = :sys.get_state(server)
-        assert Enum.reject(started_downloads(context), &fwup?/1) == []
+        assert Enum.reject(started_downloads(context), &fwup_or_exited?/1) == []
         # an incomplete file would be resumed by a later offer
         if partial && String.ends_with?(partial, ".part"), do: refute(File.exists?(partial))
       end
@@ -135,7 +135,7 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
         assert %{status: :idle, pending_download_plan: nil, async_streaming: nil} =
                  :sys.get_state(server)
 
-        assert Enum.reject(started_downloads(context), &fwup?/1) == []
+        assert Enum.reject(started_downloads(context), &fwup_or_exited?/1) == []
         refute File.exists?(partial)
       end
 
@@ -148,7 +148,7 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
 
         assert Enum.any?(1..100, fn _ ->
                  Process.sleep(10)
-                 Enum.reject(started_downloads(context) -- [first], &fwup?/1) != []
+                 Enum.reject(started_downloads(context) -- [first], &fwup_or_exited?/1) != []
                end)
 
         send(server, {:fwup, {:error, 1, "rejected"}})
@@ -261,9 +261,15 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
     dist
   end
 
-  defp fwup?(pid) do
-    {:dictionary, dictionary} = Process.info(pid, :dictionary)
-    match?({Fwup.Stream, :init, _}, dictionary[:"$initial_call"])
+  # true for what isn't a running download: fwup, or a process that has since exited
+  defp fwup_or_exited?(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dictionary} ->
+        match?({Fwup.Stream, :init, _}, dictionary[:"$initial_call"])
+
+      nil ->
+        true
+    end
   end
 
   # download processes created by this test and still alive
