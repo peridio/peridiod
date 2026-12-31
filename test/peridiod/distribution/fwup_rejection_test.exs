@@ -107,6 +107,24 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
         if partial && String.ends_with?(partial, ".part"), do: refute(File.exists?(partial))
       end
 
+      test "a restarted download that hasn't sent anything is stopped too", context do
+        server = start_server(context)
+        Distribution.Server.apply_update(server, distribution("restarted", @silent_url))
+        %{download: first} = :sys.get_state(server)
+
+        :ok = :sys.terminate(first, :crashed)
+
+        assert Enum.any?(1..100, fn _ ->
+                 Process.sleep(10)
+                 Enum.reject(started_downloads(context) -- [first], &fwup?/1) != []
+               end)
+
+        send(server, {:fwup, {:error, 1, "rejected"}})
+
+        assert_receive {Distribution.Server, :install, {:error, "rejected"}}, 1_000
+        assert started_downloads(context) == []
+      end
+
       test "fwup exiting without a word fails the update", context do
         server = start_server(context)
 

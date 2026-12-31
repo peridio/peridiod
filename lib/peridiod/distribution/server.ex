@@ -251,12 +251,17 @@ defmodule Peridiod.Distribution.Server do
 
   # Download events are tagged with the ref of the download they belong to. The sender
   # is the process to stop, which is not the one started if its supervisor restarted it.
+  # :started comes from start_announced/3, so a restart is known before it sends data.
+  def handle_info({:download_event, ref, sender, :started}, %State{download_ref: ref} = state) do
+    {:noreply, %State{state | download: sender}}
+  end
+
   def handle_info({:download_event, ref, sender, event}, %State{download_ref: ref} = state) do
     handle_info({:download, event}, %State{state | download: sender})
   end
 
   # An event from a download that is no longer current. Only processes under
-  # Downloader.Supervisor call the handler, so the sender is one of them.
+  # Downloader.Supervisor are reported as the sender.
   def handle_info({:download_event, _ref, sender, _event}, state) do
     _ = DynamicSupervisor.terminate_child(Downloader.Supervisor, sender)
     {:noreply, state}
@@ -670,7 +675,7 @@ defmodule Peridiod.Distribution.Server do
       "[Distributions] Downloading and streaming firmware to fwup: #{LogSanitizer.sanitize_uri(firmware_url)}"
     )
 
-    {:ok, download} = start_downloader(firmware_uuid, firmware_url, handler_fun)
+    {:ok, download} = start_downloader(firmware_uuid, firmware_url, handler_fun, download_ref)
 
     {:ok, fwup} =
       Fwup.stream(self(), Fwup.Config.to_cmd_args(state.fwup_config),
@@ -781,11 +786,19 @@ defmodule Peridiod.Distribution.Server do
   defp error_code_suffix(%{code: code}) when is_binary(code), do: " (#{code})"
   defp error_code_suffix(_detail), do: ""
 
-  defp start_downloader(firmware_uuid, firmware_url, updater_fun) do
-    Downloader.Supervisor.start_child(firmware_uuid, firmware_url, updater_fun)
+  defp start_downloader(firmware_uuid, firmware_url, updater_fun, download_ref) do
+    firmware_uuid
+    |> Downloader.child_spec(URI.parse(firmware_url), updater_fun, %RetryConfig{})
+    |> start_download_child(download_ref)
   end
 
-  defp start_downloader_with_resume(firmware_uuid, firmware_url, updater_fun, existing_size) do
+  defp start_downloader_with_resume(
+         firmware_uuid,
+         firmware_url,
+         updater_fun,
+         existing_size,
+         download_ref
+       ) do
     child_spec = %{
       id: Module.concat(Downloader, firmware_uuid),
       start:
@@ -796,7 +809,7 @@ defmodule Peridiod.Distribution.Server do
       restart: :transient
     }
 
-    DynamicSupervisor.start_child(Downloader.Supervisor, child_spec)
+    start_download_child(child_spec, download_ref)
   end
 
   defp start_parallel_downloader(
@@ -805,7 +818,7 @@ defmodule Peridiod.Distribution.Server do
          handler_fun,
          total_size,
          config,
-         _final_rel_path
+         download_ref
        ) do
     parallel_downloader_spec =
       ParallelDownloader.child_spec(
@@ -820,7 +833,26 @@ defmodule Peridiod.Distribution.Server do
         %RetryConfig{}
       )
 
-    DynamicSupervisor.start_child(Downloader.Supervisor, parallel_downloader_spec)
+    start_download_child(parallel_downloader_spec, download_ref)
+  end
+
+  # Wraps the start so that every process the supervisor starts for this download,
+  # restarts included, is reported to the server
+  defp start_download_child(%{start: start} = child_spec, download_ref) do
+    child_spec = %{
+      child_spec
+      | start: {__MODULE__, :start_announced, [start, self(), download_ref]}
+    }
+
+    DynamicSupervisor.start_child(Downloader.Supervisor, child_spec)
+  end
+
+  @doc false
+  def start_announced({module, function, args}, server, download_ref) do
+    with {:ok, pid} <- apply(module, function, args) do
+      send(server, {:download_event, download_ref, pid, :started})
+      {:ok, pid}
+    end
   end
 
   defp plan_cached_download(%Distribution{} = distribution, %State{} = state) do
@@ -909,16 +941,25 @@ defmodule Peridiod.Distribution.Server do
         )
 
         {:ok, download} =
-          start_downloader_with_resume(firmware_uuid, firmware_url, handler_fun, existing_size)
+          start_downloader_with_resume(
+            firmware_uuid,
+            firmware_url,
+            handler_fun,
+            existing_size,
+            state.download_ref
+          )
 
         download
 
       :non_parallel_fresh ->
         Logger.info("[Distributions] Starting new non-parallel download")
-        {:ok, download} = start_downloader(firmware_uuid, firmware_url, handler_fun)
+
+        {:ok, download} =
+          start_downloader(firmware_uuid, firmware_url, handler_fun, state.download_ref)
+
         download
 
-      {:parallel, total_size, final_rel_path} ->
+      {:parallel, total_size, _final_rel_path} ->
         Logger.info(
           "[Distributions] Starting parallel file download: #{LogSanitizer.sanitize_uri(firmware_url)} (#{total_size} bytes) with #{state.config.distributions_download_parallel_count} parallel connections, #{state.config.distributions_download_parallel_chunk_bytes} bytes per chunk"
         )
@@ -930,7 +971,7 @@ defmodule Peridiod.Distribution.Server do
             handler_fun,
             total_size,
             state.config,
-            final_rel_path
+            state.download_ref
           )
 
         download
@@ -1219,15 +1260,21 @@ defmodule Peridiod.Distribution.Server do
           handler_fun,
           state.parallel_total_size,
           state.config,
-          nil
+          download_ref
         )
       else
         case resume_offset(state) do
           offset when offset > 0 ->
-            start_downloader_with_resume(firmware_uuid, firmware_url, handler_fun, offset)
+            start_downloader_with_resume(
+              firmware_uuid,
+              firmware_url,
+              handler_fun,
+              offset,
+              download_ref
+            )
 
           _ ->
-            start_downloader(firmware_uuid, firmware_url, handler_fun)
+            start_downloader(firmware_uuid, firmware_url, handler_fun, download_ref)
         end
       end
 
