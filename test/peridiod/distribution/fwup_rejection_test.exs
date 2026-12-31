@@ -30,6 +30,30 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
     def handle_error(_error), do: :ok
   end
 
+  # holds the server in the success callback, where the default client reboots
+  defmodule RebootingClient do
+    @behaviour Peridiod.Client
+
+    @impl true
+    def update_available(_distribution), do: :apply
+
+    @impl true
+    def handle_fwup_message({:ok, 0, _message}) do
+      send(:fwup_client_test, {:rebooting, self()})
+
+      receive do
+        :carry_on -> :ok
+      after
+        5_000 -> :ok
+      end
+    end
+
+    def handle_fwup_message(_message), do: :ok
+
+    @impl true
+    def handle_error(_error), do: :ok
+  end
+
   setup context do
     context = start_cache(context)
     devpath = Path.join("test/workspace/install/#{context.test}", "fwup.img")
@@ -199,6 +223,64 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
       Distribution.Server.apply_update(server, distribution("leftover", url))
 
       assert_receive {Distribution.Server, :install, :complete}, 10_000
+    end
+  end
+
+  describe "what a parallel download leaves behind" do
+    @describetag capture_log: true
+    @describetag settings: %{
+                   distributions_cache_download: true,
+                   distributions_download_parallel_count: 2
+                 }
+
+    test "has its chunk files removed when the install fails", context do
+      server = start_server(context)
+      directory = Path.dirname(part_path(context, "failed-chunks"))
+
+      Distribution.Server.apply_update(server, distribution("failed-chunks", @rejected_url))
+
+      assert_receive {Distribution.Server, :install, {:error, _}}, 5_000
+      assert chunk_files(directory) == []
+    end
+  end
+
+  describe "a successful install" do
+    @describetag capture_log: true
+    @describetag settings: %{
+                   distributions_cache_download: true,
+                   distributions_download_parallel_count: 0
+                 }
+
+    test "is cleaned up before the client is told, since the client reboots", context do
+      client = Application.get_env(:peridiod, :client)
+      Application.put_env(:peridiod, :client, RebootingClient)
+      Process.register(self(), :fwup_client_test)
+
+      on_exit(fn ->
+        if client,
+          do: Application.put_env(:peridiod, :client, client),
+          else: Application.delete_env(:peridiod, :client)
+      end)
+
+      server = start_server(context)
+      partial = part_path(context, "rebooting")
+      Distribution.Server.apply_update(server, distribution("rebooting", @silent_url))
+      File.mkdir_p!(Path.dirname(partial))
+      File.write!(partial, "part of the firmware")
+
+      send(server, {:fwup, {:ok, 0, ""}})
+
+      assert_receive {:rebooting, ^server}, 1_000
+      refute File.exists?(partial)
+      assert Enum.reject(started_downloads(context), &fwup_or_exited?/1) == []
+      send(server, :carry_on)
+    end
+  end
+
+  defp chunk_files(directory) do
+    case File.ls(directory) do
+      {:ok, names} -> Enum.filter(names, &(&1 =~ ~r/\.part\d+$/))
+      {:error, :enoent} -> []
     end
   end
 

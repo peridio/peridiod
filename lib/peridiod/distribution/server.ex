@@ -226,6 +226,8 @@ defmodule Peridiod.Distribution.Server do
   # messages from FWUP
   def handle_info({:fwup, message}, state) do
     message = normalize_fwup_message(message)
+    # before the client hears of a success, since it may reboot straight away
+    state = if match?({:ok, 0, _}, message), do: finish_update(state), else: state
     _ = state.fwup_config.handle_fwup_message.(message)
 
     case message do
@@ -233,7 +235,7 @@ defmodule Peridiod.Distribution.Server do
         Logger.info("[Distributions] FWUP Finished")
         try_send(state.callback, {__MODULE__, :install, :complete})
 
-        {:noreply, %State{finish_update(state) | status: :idle}}
+        {:noreply, %State{state | status: :idle}}
 
       {:progress, percent} ->
         try_send(state.callback, {__MODULE__, :install, {:percent, percent}})
@@ -1067,21 +1069,40 @@ defmodule Peridiod.Distribution.Server do
   defp finish_update(%State{download_file_path: path} = state) do
     # fwup is left to exit on its own
     state = clear_update(%State{state | fwup: nil})
-    :ok = remove_part_file(state, path)
+    :ok = remove_partial_files(state, path)
     state
   end
 
   # For an update fwup has decided on, one way or the other. A later offer would
-  # resume a .part file left behind, and a bad one would fail every offer.
-  defp remove_part_file(%State{config: %{cache_pid: cache_pid}}, path) when is_binary(path) do
-    if String.ends_with?(path, ".part") do
-      _ = File.rm(Cache.abs_path(cache_pid, path))
+  # resume from a partial file left behind, the single .part file or the chunk files
+  # of a parallel download, and a bad one would fail every offer.
+  defp remove_partial_files(%State{config: %{cache_pid: cache_pid}}, path)
+       when is_binary(path) do
+    abs_path = Cache.abs_path(cache_pid, path)
+
+    if String.ends_with?(abs_path, ".part") do
+      _ = File.rm(abs_path)
+    end
+
+    directory = Path.dirname(abs_path)
+    chunk_prefix = Path.basename(abs_path) <> ".part"
+
+    with {:ok, names} <- File.ls(directory) do
+      for name <- names, chunk_file?(name, chunk_prefix) do
+        _ = File.rm(Path.join(directory, name))
+      end
     end
 
     :ok
   end
 
-  defp remove_part_file(_state, _path), do: :ok
+  defp remove_partial_files(_state, _path), do: :ok
+
+  # named as ParallelDownloader names them: the prefix and then the chunk number
+  defp chunk_file?(name, prefix) do
+    String.starts_with?(name, prefix) and
+      name |> String.replace_prefix(prefix, "") |> String.match?(~r/^\d+$/)
+  end
 
   defp stop_download(%State{download: nil} = state), do: state
 
@@ -1149,7 +1170,7 @@ defmodule Peridiod.Distribution.Server do
   # fwup can't take, or wouldn't take, this firmware
   defp fail_update(%State{download_file_path: path} = state, message) do
     state = clear_update(state)
-    :ok = remove_part_file(state, path)
+    :ok = remove_partial_files(state, path)
     try_send(state.callback, {__MODULE__, :install, {:error, message}})
     %State{state | status: {:fwup_error, message}}
   end
