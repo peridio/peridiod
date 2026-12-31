@@ -225,6 +225,7 @@ defmodule Peridiod.Distribution.Server do
 
   # messages from FWUP
   def handle_info({:fwup, message}, state) do
+    message = normalize_fwup_message(message)
     _ = state.fwup_config.handle_fwup_message.(message)
 
     case message do
@@ -232,19 +233,9 @@ defmodule Peridiod.Distribution.Server do
         Logger.info("[Distributions] FWUP Finished")
         try_send(state.callback, {__MODULE__, :install, :complete})
 
-        state = %State{
-          state
-          | fwup: nil,
-            download: nil,
-            download_ref: nil,
-            distribution: nil,
-            status: :idle
-        }
+        state = state |> discard_running_download() |> cancel_url_wait()
 
-        {:noreply, cancel_url_wait(state)}
-
-      {:ok, code, message} ->
-        {:noreply, fail_update(state, "fwup finished with code #{code}: #{message}")}
+        {:noreply, %State{state | fwup: nil, distribution: nil, status: :idle}}
 
       {:progress, percent} ->
         try_send(state.callback, {__MODULE__, :install, {:percent, percent}})
@@ -1039,6 +1030,27 @@ defmodule Peridiod.Distribution.Server do
     if Process.alive?(pid) do
       send(pid, msg)
     end
+  end
+
+  # fwup only finishes with a zero code when it succeeded
+  defp normalize_fwup_message({:ok, code, message}) when code != 0,
+    do: {:error, code, "fwup finished with code #{code}: #{message}"}
+
+  defp normalize_fwup_message(message), do: message
+
+  # For a download that fwup finished without. Its .part file is removed: the rest of
+  # it is never asked for, and a later offer would try to resume it.
+  defp discard_running_download(%State{download: nil} = state),
+    do: %State{state | download_ref: nil}
+
+  defp discard_running_download(%State{download_file_path: path} = state) do
+    state = stop_download(state)
+
+    if is_binary(path) and String.ends_with?(path, ".part") do
+      _ = File.rm(Cache.abs_path(state.config.cache_pid, path))
+    end
+
+    %State{state | download_ref: nil}
   end
 
   defp stop_download(%State{download: nil} = state), do: state

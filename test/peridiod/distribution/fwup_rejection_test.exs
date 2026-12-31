@@ -16,6 +16,20 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
     parallel: %{distributions_cache_download: true, distributions_download_parallel_count: 2}
   ]
 
+  # reports the fwup messages the client is given
+  defmodule ReportingClient do
+    @behaviour Peridiod.Client
+
+    @impl true
+    def update_available(_distribution), do: :apply
+
+    @impl true
+    def handle_fwup_message(message), do: send(:fwup_client_test, {:client, message})
+
+    @impl true
+    def handle_error(_error), do: :ok
+  end
+
   setup context do
     context = start_cache(context)
     devpath = Path.join("test/workspace/install/#{context.test}", "fwup.img")
@@ -74,6 +88,25 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
         refute_receive {Distribution.Server, :install, {:error, _}}, 500
       end
 
+      test "a successful install stops a download that is still running", context do
+        server = start_server(context)
+        Distribution.Server.apply_update(server, distribution("installed", @silent_url))
+        %{download_file_path: path, config: %{cache_pid: cache_pid}} = :sys.get_state(server)
+        partial = path && Peridiod.Cache.abs_path(cache_pid, path)
+
+        if partial do
+          File.mkdir_p!(Path.dirname(partial))
+          File.write!(partial, "part of the firmware")
+        end
+
+        send(server, {:fwup, {:ok, 0, ""}})
+
+        assert %{status: :idle, download: nil, download_ref: nil} = :sys.get_state(server)
+        assert Enum.reject(started_downloads(context), &fwup?/1) == []
+        # an incomplete file would be resumed by a later offer
+        if partial && String.ends_with?(partial, ".part"), do: refute(File.exists?(partial))
+      end
+
       test "fwup exiting without a word fails the update", context do
         server = start_server(context)
 
@@ -110,22 +143,27 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
       server = start_server(context)
       Distribution.Server.apply_update(server, distribution("non-zero", @silent_url))
 
+      client = Application.get_env(:peridiod, :client)
+      Application.put_env(:peridiod, :client, ReportingClient)
+      Process.register(self(), :fwup_client_test)
+
+      on_exit(fn ->
+        if client,
+          do: Application.put_env(:peridiod, :client, client),
+          else: Application.delete_env(:peridiod, :client)
+      end)
+
       send(server, {:fwup, {:ok, 1, "halted"}})
+
+      # the client, which reports to the cloud, is told it failed
+      assert_receive {:client, {:error, 1, "fwup finished with code 1: halted"}}, 1_000
+      refute_received {:client, {:ok, _, _}}
 
       assert_receive {Distribution.Server, :install, {:error, message}}, 1_000
       assert message =~ "fwup finished with code 1"
       assert Distribution.Server.currently_downloading_uuid(server) == nil
       assert started_downloads(context) == []
       refute_receive {Distribution.Server, :install, _}, 300
-    end
-
-    test "a successful install lets go of its download", context do
-      server = start_server(context)
-      Distribution.Server.apply_update(server, distribution("installed", @silent_url))
-
-      send(server, {:fwup, {:ok, 0, ""}})
-
-      assert %{status: :idle, download: nil, download_ref: nil} = :sys.get_state(server)
     end
 
     test "data from a download that was replaced doesn't reach fwup", context do
@@ -157,6 +195,11 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
 
     {:ok, dist} = Distribution.parse(%{"firmware_meta" => firmware_meta, "firmware_url" => url})
     dist
+  end
+
+  defp fwup?(pid) do
+    {:dictionary, dictionary} = Process.info(pid, :dictionary)
+    match?({Fwup.Stream, :init, _}, dictionary[:"$initial_call"])
   end
 
   # download processes created by this test and still alive
