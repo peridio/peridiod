@@ -3,7 +3,7 @@
 ## Unreleased
 
 * Bug fixes
-  * [Update] When fwup rejects a binary during a bundle install, report only the error. Before, the binary was also stamped as installed and reported as complete.
+  * [Update] When fwup rejects a binary during a bundle install, don't record it as installed. Before, a later bundle containing the same binary could skip it and report success.
 
 * Security
   * [Core] Update `mint` to 1.12.2, `hpax` to 1.1.1 and `uboot_env` to 1.0.3, and the test-only dependency `plug` to 1.21.0, to fix newly disclosed advisories. They include a critical one in `mint`, where the TLS hostname check is skipped when the trust store holds an end-entity certificate. `castore` and `telemetry` are updated along with them.
