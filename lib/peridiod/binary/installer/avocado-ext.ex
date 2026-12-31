@@ -52,6 +52,8 @@ defmodule Peridiod.Binary.Installer.AvocadoExt do
          {:ok, id} <- Binary.id_from_prn(prn) do
       final_dest = Path.join([extensions_path, name])
       tmp_dest = Path.join([extensions_path, id])
+      # stream_update appends, so the file must not exist when a stream starts
+      File.rm(tmp_dest)
       state = {tmp_dest, final_dest}
       {:ok, state}
     else

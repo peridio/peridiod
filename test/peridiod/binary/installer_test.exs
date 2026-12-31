@@ -54,4 +54,45 @@ defmodule Peridiod.Binary.InstallerTest do
       refute Binary.cached?(cache_pid, binary_metadata)
     end
   end
+
+  describe "file installer streaming over an installed binary" do
+    setup %{test: test} do
+      dir = "test/workspace/install/#{test}"
+      File.rm_rf!(dir)
+
+      %{
+        binary_metadata: TestFixtures.binary_manifest_cache() |> Binary.metadata_from_manifest(),
+        opts: %{"name" => "test", "path" => dir},
+        dest: Path.join(dir, "test")
+      }
+    end
+
+    test "keeps the installed file until the new one verifies", %{
+      binary_metadata: binary_metadata,
+      opts: opts,
+      dest: dest
+    } do
+      stream = fn data ->
+        {:ok, state} = Installer.File.stream_init(binary_metadata, opts)
+        {:ok, state} = Installer.File.stream_update(binary_metadata, data, state)
+        state
+      end
+
+      finish = fn state, validity ->
+        Installer.File.stream_finish(binary_metadata, validity, "", state)
+      end
+
+      assert {:stop, :normal, _} = finish.(stream.("installed"), :valid_signature)
+
+      # A download that stops partway
+      stream.("part")
+      assert File.read!(dest) == "installed"
+
+      assert {:error, :invalid_hash, _} = finish.(stream.("corrupt"), :invalid_hash)
+      assert File.read!(dest) == "installed"
+
+      assert {:stop, :normal, _} = finish.(stream.("replacement"), :valid_signature)
+      assert File.read!(dest) == "replacement"
+    end
+  end
 end
