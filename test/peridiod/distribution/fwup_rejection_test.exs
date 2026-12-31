@@ -107,6 +107,38 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
         if partial && String.ends_with?(partial, ".part"), do: refute(File.exists?(partial))
       end
 
+      test "a successful install drops the download still waiting on pre-streaming", context do
+        server = start_server(context)
+        Distribution.Server.apply_update(server, distribution("prestreamed", @silent_url))
+        stop_downloads()
+
+        partial = Peridiod.Cache.abs_path(context.config.cache_pid, "prestreamed.part")
+        File.mkdir_p!(Path.dirname(partial))
+        File.write!(partial, "part of the firmware")
+
+        # where the server is while it streams a .part file to fwup
+        :sys.replace_state(server, fn state ->
+          %{
+            state
+            | download: nil,
+              download_file_path: "prestreamed.part",
+              async_streaming: %{file_path: partial, file_size: 0},
+              pending_download_plan: {:non_parallel_fresh, state.distribution, fn _ -> :ok end}
+          }
+        end)
+
+        :ok = :sys.suspend(server)
+        send(server, {:fwup, {:ok, 0, ""}})
+        send(server, {:async_stream_file, partial, 0})
+        :ok = :sys.resume(server)
+
+        assert %{status: :idle, pending_download_plan: nil, async_streaming: nil} =
+                 :sys.get_state(server)
+
+        assert Enum.reject(started_downloads(context), &fwup?/1) == []
+        refute File.exists?(partial)
+      end
+
       test "a restarted download that hasn't sent anything is stopped too", context do
         server = start_server(context)
         Distribution.Server.apply_update(server, distribution("restarted", @silent_url))
@@ -182,6 +214,20 @@ defmodule Peridiod.Distribution.FwupRejectionTest do
       assert Distribution.Server.currently_downloading_uuid(server) == nil
       assert started_downloads(context) == []
       refute_receive {Distribution.Server, :install, _}, 300
+    end
+
+    test "a late event from a replaced process doesn't displace its replacement", context do
+      server = start_server(context)
+      Distribution.Server.apply_update(server, distribution("replaced", @silent_url))
+      %{download: first, download_ref: ref} = :sys.get_state(server)
+      replacement = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(replacement, :kill) end)
+
+      # what the server receives when the supervisor restarts the download
+      send(server, {:download_event, ref, replacement, :started})
+      send(server, {:download_event, ref, first, {:error, :late}})
+
+      assert :sys.get_state(server).download == replacement
     end
 
     test "data from a download that was replaced doesn't reach fwup", context do

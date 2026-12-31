@@ -233,9 +233,7 @@ defmodule Peridiod.Distribution.Server do
         Logger.info("[Distributions] FWUP Finished")
         try_send(state.callback, {__MODULE__, :install, :complete})
 
-        state = state |> discard_running_download() |> cancel_url_wait()
-
-        {:noreply, %State{state | fwup: nil, distribution: nil, status: :idle}}
+        {:noreply, %State{finish_update(state) | status: :idle}}
 
       {:progress, percent} ->
         try_send(state.callback, {__MODULE__, :install, {:percent, percent}})
@@ -249,15 +247,15 @@ defmodule Peridiod.Distribution.Server do
     end
   end
 
-  # Download events are tagged with the ref of the download they belong to. The sender
-  # is the process to stop, which is not the one started if its supervisor restarted it.
-  # :started comes from start_announced/3, so a restart is known before it sends data.
+  # Download events are tagged with the ref of the download they belong to. Only
+  # :started, which comes from start_announced/3, says which process to stop: an event
+  # from a replaced process can arrive after its replacement has started.
   def handle_info({:download_event, ref, sender, :started}, %State{download_ref: ref} = state) do
     {:noreply, %State{state | download: sender}}
   end
 
-  def handle_info({:download_event, ref, sender, event}, %State{download_ref: ref} = state) do
-    handle_info({:download, event}, %State{state | download: sender})
+  def handle_info({:download_event, ref, _sender, event}, %State{download_ref: ref} = state) do
+    handle_info({:download, event}, state)
   end
 
   # An event from a download that is no longer current. Only processes under
@@ -1079,19 +1077,17 @@ defmodule Peridiod.Distribution.Server do
 
   defp normalize_fwup_message(message), do: message
 
-  # For a download that fwup finished without. Its .part file is removed: the rest of
-  # it is never asked for, and a later offer would try to resume it.
-  defp discard_running_download(%State{download: nil} = state),
-    do: %State{state | download_ref: nil}
-
-  defp discard_running_download(%State{download_file_path: path} = state) do
-    state = stop_download(state)
+  # For an update fwup has finished. A download may still be running or waiting to
+  # start. A .part file is removed, since a later offer would try to resume it.
+  defp finish_update(%State{download_file_path: path} = state) do
+    # fwup is left to exit on its own
+    state = clear_update(%State{state | fwup: nil})
 
     if is_binary(path) and String.ends_with?(path, ".part") do
       _ = File.rm(Cache.abs_path(state.config.cache_pid, path))
     end
 
-    %State{state | download_ref: nil}
+    state
   end
 
   defp stop_download(%State{download: nil} = state), do: state
@@ -1120,6 +1116,7 @@ defmodule Peridiod.Distribution.Server do
   defp flush_update_messages() do
     receive do
       {:fwup, _message} -> flush_update_messages()
+      {:download, _event} -> flush_update_messages()
       {:async_stream_file, _file_path, _offset} -> flush_update_messages()
       {:async_stream_small_chunk_file, _file_path} -> flush_update_messages()
     after
