@@ -19,6 +19,17 @@ defmodule Peridiod.Plan.StepTest do
     end
   end
 
+  # The step's id comes from the binary prn, so wait for it to stop before a retry.
+  defp run_install_step(step_opts) do
+    {:ok, step_pid} = Step.start_link({Step.BinaryInstall, step_opts})
+    ref = Process.monitor(step_pid)
+    Step.execute(step_pid)
+
+    assert_receive {Step, ^step_pid, result}, 5_000
+    assert_receive {:DOWN, ^ref, :process, ^step_pid, _}, 5_000
+    result
+  end
+
   describe "binary cache" do
     setup :start_cache
     setup :load_release_metadata_from_manifest
@@ -224,6 +235,101 @@ defmodule Peridiod.Plan.StepTest do
       # Stale plaintext entry must be removed so next attempt re-downloads
       # instead of looping on the same decrypt failure.
       refute Binary.cached?(cache_pid, binary_metadata)
+    end
+
+    for {name, installer_mod} <- [file: Installer.File, avocado_ext: Installer.AvocadoExt] do
+      @tag capture_log: true
+      test "failed uri install with the #{name} installer can be retried", %{
+        cache_pid: cache_pid,
+        kv_pid: kv_pid,
+        cache_dir: cache_dir,
+        release_metadata: %{bundle: %{binaries: binaries}}
+      } do
+        binary_metadata = List.first(binaries)
+        install_dir = Path.join(cache_dir, "install")
+        final_dest = Path.join(install_dir, "test")
+
+        # A non-empty directory at the destination fails the final link or rename
+        File.mkdir_p!(Path.join(final_dest, "blocker"))
+
+        step_opts = %{
+          binary_metadata: binary_metadata,
+          cache_pid: cache_pid,
+          kv_pid: kv_pid,
+          callback: self(),
+          installer_mod: unquote(installer_mod),
+          installer_opts: %{"name" => "test", "path" => install_dir},
+          source: binary_metadata.uri
+        }
+
+        assert {:error, _} = run_install_step(step_opts)
+        refute Binary.cached?(cache_pid, binary_metadata)
+        refute Binary.installed?(cache_pid, binary_metadata)
+
+        File.rm_rf!(final_dest)
+
+        assert :complete = run_install_step(step_opts)
+        assert Binary.installed?(cache_pid, binary_metadata)
+
+        expected = File.read!(Path.join(Peridiod.TestFixtures.binary_fixture_path(), "1M.bin"))
+        assert File.read!(final_dest) == expected
+      end
+    end
+
+    for {name, installer_mod} <- [stream: Installer.File, path_only: PathOnlyInstaller] do
+      test "a cached stamp without a cached file is removed (#{name} installer)", %{
+        cache_pid: cache_pid,
+        kv_pid: kv_pid,
+        cache_dir: cache_dir,
+        release_metadata: %{bundle: %{binaries: binaries}}
+      } do
+        binary_metadata = List.first(binaries)
+        :ok = Binary.stamp_cached(cache_pid, binary_metadata)
+
+        step_opts = %{
+          binary_metadata: binary_metadata,
+          cache_pid: cache_pid,
+          kv_pid: kv_pid,
+          callback: self(),
+          installer_mod: unquote(installer_mod),
+          installer_opts: %{"name" => "test", "path" => cache_dir},
+          source: :cache
+        }
+
+        assert {:error, :cache_file_missing} = run_install_step(step_opts)
+        refute Binary.cached?(cache_pid, binary_metadata)
+      end
+    end
+
+    @tag capture_log: true
+    test "failed install from cache keeps the cached binary", %{
+      cache_pid: cache_pid,
+      kv_pid: kv_pid,
+      cache_dir: cache_dir,
+      release_metadata: %{bundle: %{binaries: binaries}}
+    } do
+      binary_metadata = List.first(binaries)
+      test_file = Peridiod.TestFixtures.binary_fixture_path() |> Path.join("1M.bin")
+      cache_file = Binary.cache_file(binary_metadata)
+      :ok = Cache.write(cache_pid, cache_file, File.read!(test_file))
+      :ok = Binary.stamp_cached(cache_pid, binary_metadata)
+
+      install_dir = Path.join(cache_dir, "install")
+      File.mkdir_p!(Path.join([install_dir, "test", "blocker"]))
+
+      step_opts = %{
+        binary_metadata: binary_metadata,
+        cache_pid: cache_pid,
+        kv_pid: kv_pid,
+        callback: self(),
+        installer_mod: Installer.File,
+        installer_opts: %{"name" => "test", "path" => install_dir},
+        source: :cache
+      }
+
+      assert {:error, _} = run_install_step(step_opts)
+      assert Binary.cached?(cache_pid, binary_metadata)
+      assert Cache.exists?(cache_pid, cache_file)
     end
   end
 

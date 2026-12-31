@@ -47,6 +47,8 @@ defmodule Peridiod.Binary.Installer.File do
          {:ok, id} <- Binary.id_from_prn(prn) do
       final_dest = Path.join([path, name])
       tmp_dest = Path.join([path, id])
+      # stream_update appends, so the file must not exist when a stream starts
+      File.rm(tmp_dest)
       state = {tmp_dest, final_dest}
       {:ok, state}
     else

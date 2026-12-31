@@ -253,7 +253,7 @@ defmodule Peridiod.Plan.Step.BinaryInstall do
         end
 
       false ->
-        {:error, :cache_file_missing}
+        cache_file_missing(cache_pid, binary_metadata)
     end
   end
 
@@ -266,7 +266,7 @@ defmodule Peridiod.Plan.Step.BinaryInstall do
 
     case Cache.exists?(cache_pid, binary_cache_file) do
       true -> {:ok, :cache}
-      false -> {:error, :cache_file_missing}
+      false -> cache_file_missing(cache_pid, binary_metadata)
     end
   end
 
@@ -275,4 +275,10 @@ defmodule Peridiod.Plan.Step.BinaryInstall do
 
   defp validate_source_interface(%URI{}, [:path], _opts), do: {:error, :unsupported_interface}
   defp validate_source_interface(%URI{} = source, [_ | _], _opts), do: {:ok, source}
+
+  # Removes the cached stamp so the next attempt downloads the binary.
+  defp cache_file_missing(cache_pid, binary_metadata) do
+    Binary.cache_rm(cache_pid, binary_metadata)
+    {:error, :cache_file_missing}
+  end
 end
