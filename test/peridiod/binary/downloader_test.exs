@@ -186,6 +186,32 @@ defmodule Peridiod.Binary.DownloaderTest do
     end
   end
 
+  describe "a link that goes quiet" do
+    @tag capture_log: true
+    test "the old connection closing doesn't stop the resumed download" do
+      test_pid = self()
+      handler_fun = &send(test_pid, {:handler_received, &1})
+      url = URI.parse("http://localhost:4001/quiet/1M.bin")
+      retry_config = %RetryConfig{idle_timeout: 500, time_between_retries: 50}
+
+      {:ok, downloader} = Downloader.start_link("test-quiet", url, handler_fun, retry_config)
+      ref = Process.monitor(downloader)
+
+      assert_receive {:DOWN, ^ref, :process, ^downloader, reason}, 5_000
+      assert reason == :normal
+      assert received_data([]) == File.read!("test/fixtures/binaries/1M.bin")
+    end
+
+    defp received_data(acc) do
+      receive do
+        {:handler_received, {:stream, data}} -> received_data([acc, data])
+        {:handler_received, _other} -> received_data(acc)
+      after
+        0 -> IO.iodata_to_binary(acc)
+      end
+    end
+  end
+
   describe "integrity verification" do
     # Only forward terminal events (:complete, {:error, ...}) to the test mailbox,
     # not {:stream, data} chunks, to avoid flooding the mailbox with binary data.

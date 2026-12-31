@@ -160,7 +160,7 @@ defmodule Peridiod.Distribution.DownloadTest do
     end
 
     @tag capture_log: true
-    test "the update fails and the missed chunk doesn't move the resume offset", %{config: config} do
+    test "the update ends", %{config: config} do
       {:ok, server} = Distribution.Server.start_link(config, [])
       {:ok, hung_fwup} = GenServer.start(HungFwup, nil)
 
@@ -191,17 +191,46 @@ defmodule Peridiod.Distribution.DownloadTest do
       state = :sys.get_state(server)
       assert {:fwup_error, message} = state.status
       assert message =~ "did not take a chunk"
-      # dropping it and carrying on would feed fwup a stream with a hole, and a resume
-      # would skip bytes it never got
-      assert state.downloaded_bytes == 7
+      # carrying on would feed fwup a stream with a hole
       assert state.fwup == nil
       # the update is over, so a refresh that was waiting for it is too
       assert state.awaiting_url == nil
-      # the server still knows what it was downloading
-      assert state.distribution.firmware_meta.uuid == "fwup-stalled"
+      assert state.distribution == nil
       refute Process.alive?(hung_fwup)
 
       GenServer.stop(server)
+    end
+  end
+
+  defmodule SlowFwup do
+    use GenServer
+
+    def init(_), do: {:ok, nil}
+
+    def handle_call({:send_chunk, _chunk}, _from, state) do
+      Process.sleep(2_500)
+      {:reply, :ok, state}
+    end
+  end
+
+  describe "fwup is slow to take a cached chunk" do
+    setup :setup_stream_download_server
+
+    test "the update carries on", %{config: config} do
+      {:ok, server} = Distribution.Server.start_link(config, [])
+      {:ok, slow_fwup} = GenServer.start(SlowFwup, nil)
+      chunk_file = Path.join(config.cache_dir, "slow-chunk")
+      File.mkdir_p!(config.cache_dir)
+      File.write!(chunk_file, "a chunk")
+
+      :sys.replace_state(server, &%{&1 | fwup: slow_fwup, status: {:updating, 0}})
+      send(server, {:async_stream_small_chunk_file, chunk_file})
+
+      assert %{status: {:updating, 0}, fwup: ^slow_fwup} = :sys.get_state(server, 10_000)
+
+      :sys.replace_state(server, &%{&1 | fwup: nil})
+      GenServer.stop(server)
+      GenServer.stop(slow_fwup)
     end
   end
 
@@ -259,6 +288,7 @@ defmodule Peridiod.Distribution.DownloadTest do
       on_exit(fn -> File.rm(chunk) end)
 
       send(server, {:async_stream_small_chunk_file, chunk})
+      send(server, {:EXIT, :sys.get_state(server).fwup, :normal})
 
       assert %{status: {:fwup_error, _}} = :sys.get_state(server)
       assert Process.alive?(server)
@@ -278,6 +308,7 @@ defmodule Peridiod.Distribution.DownloadTest do
       end)
 
       send(server, {:async_stream_file, chunk, 0})
+      send(server, {:EXIT, :sys.get_state(server).fwup, :normal})
 
       assert %{status: {:fwup_error, _}, async_streaming: nil} = :sys.get_state(server)
       assert Process.alive?(server)

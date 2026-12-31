@@ -473,7 +473,8 @@ defmodule Peridiod.Cloud.Socket do
     {:noreply, socket}
   end
 
-  def handle_info({Peridiod.Distribution.Server, :install, {:percent, _}}, socket) do
+  # The client callbacks and the server report progress and errors themselves
+  def handle_info({Peridiod.Distribution.Server, :install, _event}, socket) do
     {:noreply, socket}
   end
 

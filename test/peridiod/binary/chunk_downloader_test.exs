@@ -3,39 +3,6 @@ defmodule Peridiod.Binary.ChunkDownloaderTest do
   alias Peridiod.Binary.ChunkDownloader
   alias Peridiod.Binary.Downloader.RetryConfig
 
-  describe "stop/1" do
-    test "is a no-op for a chunk that already exited" do
-      pid = spawn(fn -> :ok end)
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _}
-
-      assert :ok = ChunkDownloader.stop(pid)
-    end
-
-    test "a chunk that exits normally while being stopped is already gone" do
-      pid =
-        spawn(fn ->
-          receive do
-            {:system, _from, {:terminate, _reason}} -> exit(:normal)
-          end
-        end)
-
-      assert :ok = ChunkDownloader.stop(pid)
-    end
-
-    test "an exit that doesn't show the chunk is gone is not swallowed" do
-      # A chunk that fails while it is told to stop may still be writing its file
-      pid =
-        spawn(fn ->
-          receive do
-            {:system, _from, {:terminate, _reason}} -> exit(:boom)
-          end
-        end)
-
-      assert {{:boom, _}, {GenServer, :stop, _}} = catch_exit(ChunkDownloader.stop(pid))
-    end
-  end
-
   describe "a failed response whose body never finishes" do
     setup do
       Application.put_env(:peridiod, :error_body_wait_ms, 100)

@@ -148,6 +148,8 @@ defmodule Peridiod.Binary.ParallelDownloader do
         fun,
         %RetryConfig{} = retry_args
       ]) do
+    # so that terminate/2 runs when the supervisor shuts this process down
+    Process.flag(:trap_exit, true)
     timer = Process.send_after(self(), :max_timeout, retry_args.max_timeout)
 
     Logger.info(
@@ -193,6 +195,10 @@ defmodule Peridiod.Binary.ParallelDownloader do
 
     {:ok, state}
   end
+
+  @impl GenServer
+  # the chunk downloaders aren't linked, so they would carry on without this
+  def terminate(_reason, %ParallelDownloader{} = state), do: stop_all_active_downloads(state)
 
   @impl GenServer
   def handle_info(:max_timeout, %ParallelDownloader{} = state) do
@@ -624,11 +630,16 @@ defmodule Peridiod.Binary.ParallelDownloader do
     end
   end
 
+  # Killed, not stopped: a chunk that is still connecting doesn't answer a stop until the
+  # connect times out.
   @spec stop_all_active_downloads(t()) :: :ok
   defp stop_all_active_downloads(%ParallelDownloader{} = state) do
     Enum.each(state.active_downloads, fn {_chunk_number, pid} ->
-      if Process.alive?(pid) do
-        ChunkDownloader.stop(pid)
+      monitor = Process.monitor(pid)
+      Process.exit(pid, :kill)
+
+      receive do
+        {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
       end
     end)
   end

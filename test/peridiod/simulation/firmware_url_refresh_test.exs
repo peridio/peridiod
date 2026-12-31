@@ -185,6 +185,51 @@ defmodule Peridiod.Simulation.FirmwareUrlRefreshTest do
     end
   end
 
+  describe "fwup rejects the firmware while it downloads" do
+    @tag capture_log: true
+    test "the next join doesn't report it, and nothing goes unhandled", %{config: config} do
+      # fwup has enough to refuse the firmware, and the rest never arrives
+      PeridiodTest.FakeS3.put_token("reject", budget: 4096, then: :stall)
+
+      PeridiodTest.FakeDeviceServer.set_join_handler(fn _params ->
+        %{
+          "update_available" => true,
+          "firmware_url" => "http://localhost:4001/sim/reject/fwup-reject.fw",
+          "firmware_meta" => %{
+            "uuid" => @uuid,
+            "product" => "sim",
+            "version" => "1.0.0",
+            "architecture" => "test",
+            "platform" => "test"
+          },
+          "deployment_id" => "c0b60586-b445-4ec1-b0e1-6c0c70ae4169"
+        }
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          start_device_with_handler(config)
+
+          assert_receive {:fake_device, :join, "device", _first_join}, 10_000
+          assert_receive {:server_event, {:in, {:fwup, {:error, _, _}}}}, 10_000
+          assert Distribution.Server.currently_downloading_uuid() == nil
+
+          Cloud.Socket.refresh_update()
+
+          # the cloud counts this join, and offering the firmware again ends the same way
+          assert_receive {:fake_device, :join, "device", rejoin}, 10_000
+          refute rejoin["currently_downloading_uuid"]
+          assert_receive {:server_event, {:in, {:fwup, {:error, _, _}}}}, 10_000
+          assert Distribution.Server.currently_downloading_uuid() == nil
+          # the socket has handled what the server sent it
+          _ = :sys.get_state(Cloud.Socket)
+        end)
+
+      refute log =~ "Unhandled handle_info"
+      refute log =~ "GenServer #PID"
+    end
+  end
+
   describe "a refresh is requested while the channel isn't joined" do
     @tag capture_log: true
     test "there is nothing to leave, so no flag is left behind", %{config: config} do

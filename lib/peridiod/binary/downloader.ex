@@ -376,8 +376,9 @@ defmodule Peridiod.Binary.Downloader do
         _ = handler.({:error, error})
         handle_responses(responses, reschedule_resume(%{state | conn: conn}))
 
+      # not from the current connection, such as one a retry has replaced closing
       :unknown ->
-        {:stop, :unknown, state}
+        {:noreply, state, state.retry_args.idle_timeout}
     end
   end
 
