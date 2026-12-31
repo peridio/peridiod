@@ -11,6 +11,7 @@
   * [Update] After a failed install with the disk cache on, remove the `.part` file, or the chunk files of a parallel download, so a later offer downloads the firmware again. A small `.part` file left by a restart no longer stalls the next update.
   * [Update] A failed install no longer marks a binary as cached when there is no cached file, so the next attempt downloads it again. Before, every later attempt failed with `cache_file_missing`. On a device that is already in this state, one more attempt fails and removes the mark, and the attempt after it downloads the binary.
   * [Update] The `file` and `avocado-ext` installers remove the file left by an earlier attempt before they stream a binary. Before, a retry appended to it.
+  * [Update] The `file` installer streams a binary to a `.part` file and renames it after verification. Before, streaming a binary that was already installed wrote into the installed file.
 
 * Security
   * [Core] Update `mint` to 1.12.2, `hpax` to 1.1.1 and `uboot_env` to 1.0.3, and the test-only dependency `plug` to 1.21.0, to fix newly disclosed advisories. They include a critical one in `mint`, where the TLS hostname check is skipped when the trust store holds an end-entity certificate. `castore` and `telemetry` are updated along with them.

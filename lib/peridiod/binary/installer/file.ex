@@ -47,8 +47,9 @@ defmodule Peridiod.Binary.Installer.File do
          {:ok, id} <- Binary.id_from_prn(prn) do
       final_dest = Path.join([path, name])
       tmp_dest = Path.join([path, id])
-      # stream_update appends, so the file must not exist when a stream starts
-      File.rm(tmp_dest)
+      # The stream goes to a separate file so that an installed copy stays intact
+      # until the new one verifies. stream_update appends, so it starts empty.
+      File.rm(part_path(tmp_dest))
       state = {tmp_dest, final_dest}
       {:ok, state}
     else
@@ -62,24 +63,27 @@ defmodule Peridiod.Binary.Installer.File do
   end
 
   def stream_update(_binary_metadata, data, {tmp_dest, _final_dest} = state) do
-    File.write(tmp_dest, data, [:append, :binary])
+    File.write(part_path(tmp_dest), data, [:append, :binary])
     {:ok, state}
   end
 
   def stream_finish(_binary_metadata, :valid_signature, _hash, {tmp_dest, final_dest} = state) do
     link_name = Path.relative_to(tmp_dest, Path.dirname(tmp_dest))
 
-    # Remove existing file/link if it exists
-    File.rm(final_dest)
-
-    case File.ln_s(link_name, final_dest) do
-      :ok -> {:stop, :normal, state}
+    with :ok <- File.rename(part_path(tmp_dest), tmp_dest),
+         # Remove existing file/link if it exists
+         _ <- File.rm(final_dest),
+         :ok <- File.ln_s(link_name, final_dest) do
+      {:stop, :normal, state}
+    else
       {:error, error} -> {:error, error, state}
     end
   end
 
   def stream_finish(_binary_metadata, invalid, _hash, {tmp_dest, _final_dest} = state) do
-    File.rm(tmp_dest)
+    File.rm(part_path(tmp_dest))
     {:error, invalid, state}
   end
+
+  defp part_path(tmp_dest), do: tmp_dest <> ".part"
 end

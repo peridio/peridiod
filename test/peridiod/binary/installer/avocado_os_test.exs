@@ -177,7 +177,7 @@ defmodule Peridiod.Binary.Installer.AvocadoOSTest do
       {:ok, {returned_mod, _new_sub_state}} = AvocadoOS.stream_update(binary, "data", state)
 
       assert returned_mod == Installer.File
-      assert File.read!(tmp_file) == "data"
+      assert File.read!(tmp_file <> ".part") == "data"
     end
   end
 
@@ -189,7 +189,7 @@ defmodule Peridiod.Binary.Installer.AvocadoOSTest do
       tmp_file = Path.join(test_dir, "tmp_file")
       final_file = Path.join(test_dir, "final_file")
 
-      File.write!(tmp_file, "test content")
+      File.write!(tmp_file <> ".part", "test content")
 
       on_exit(fn ->
         File.rm_rf!(test_dir)
@@ -224,7 +224,7 @@ defmodule Peridiod.Binary.Installer.AvocadoOSTest do
       result = AvocadoOS.stream_finish(binary, :invalid_signature, "hash", state)
 
       assert {:error, :invalid_signature, {Installer.File, _new_sub_state}} = result
-      refute File.exists?(tmp_file)
+      refute File.exists?(tmp_file <> ".part")
     end
   end
 
